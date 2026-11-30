@@ -12,7 +12,13 @@ $overlays  = $in['overlays'] ?? [];
 $music     = $in['music'] ?? [];
 $muted     = !empty($in['muted']);
 
-if (!$sourceId || !file_exists(UPLOADS_DIR . "/$sourceId.$sourceExt")) {
+//if (!$sourceId || !file_exists(UPLOADS_DIR . "/$sourceId.$sourceExt")) {
+if (
+    !$sourceId ||
+    !preg_match('/^[a-f0-9]{16}$/', $sourceId) ||
+    !in_array($sourceExt, ['mp4','mov','mkv','webm','avi','m4v'], true) ||
+    !file_exists(PROJECTS_DIR . "/$sourceId/original.$sourceExt")
+) {
     http_response_code(400); exit(json_encode(['error' => 'Arquivo não encontrado']));
 }
 if (!is_array($clips) || !$clips) {

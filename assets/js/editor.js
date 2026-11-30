@@ -1,14 +1,15 @@
 (() => {
 'use strict';
-
+window.addEventListener('error', (e) => {
+  alert('Erro JavaScript: ' + e.message + '\nLinha: ' + e.lineno);
+});
 const MIN_CLIP_DURATION = 0.1;
 const MIN_OVERLAY_DURATION = 0.2;
-const PPS_LEVELS = [0.5, 1, 2, 5, 10, 20, 50, 100, 200, 400];
+const PPS_LEVELS = [0.5, 1, 2, 5, 10, 20, 50];
 const FRAME_MODE_PPS = 100;
 const PAD_LEFT  = 60;
 const PAD_RIGHT = 60;
 const HISTORY_MAX = 80;
-
 const $ = s => document.querySelector(s);
 const video           = $('#preview');
 const videoContainer  = $('#video-container');
@@ -18,39 +19,38 @@ const timelineContent = $('#timeline-content');
 const ruler           = $('#ruler');
 const trackText       = $('#overlay-track-text');
 const trackImage      = $('#overlay-track-image');
+const trackMusic      = $('#overlay-track-music');
 const playheadEl      = $('#playhead');
 const playheadHandle  = playheadEl.querySelector('.playhead-handle');
 const bufferingEl     = $('#buffering');
 const zoomLabel       = $('#zoom-label');
 const textModal       = $('#text-modal');
 const cropModal       = $('#crop-modal');
-const cropStage       = $('#crop-stage');
+const audioModal      = $('#audio-modal');
 const cropImg         = $('#crop-img');
 const cropSel         = $('#crop-selection');
-
-let PPS = 10;
-let zoomIndex = 3;
+const timelineNav     = $('#timeline-nav');
+const timelineNavViewport = $('#timeline-nav-viewport');
+let PPS = 1;
+let zoomIndex = 1;
 let suppressAutoScroll = false;
-let scrollRaf = null;
 let editingOverlayId = null;
 let isNewOverlay = false;
 let originalOverlayState = null;
-
 const state = {
   source: null,
   clips: [],
   overlays: [],
+  music: [],
   currentClipIndex: 0,
   selectedOverlayId: null,
   playing: false,
   muted: false,
   vt: 0,
 };
-
+const audioEls = new Map();
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-
 function getFps() { return (state.source && state.source.fps) || 30; }
-
 function formatTime(sec) {
   if (!isFinite(sec) || sec < 0) sec = 0;
   const fps = Math.round(getFps()) || 30;
@@ -60,15 +60,12 @@ function formatTime(sec) {
   const s = ts % 60, m = Math.floor(ts / 60) % 60, h = Math.floor(ts / 3600);
   return `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}:${String(f).padStart(2,'0')}`;
 }
-function formatShort(sec) {
-  if (sec === 0) return '0';
-  if (sec < 60) return sec % 1 === 0 ? `${sec}s` : `${sec.toFixed(1)}s`;
-  if (sec < 3600) {
-    const m = Math.floor(sec / 60), s = Math.floor(sec % 60);
-    return s === 0 ? `${m}m` : `${m}:${String(s).padStart(2,'0')}`;
-  }
-  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60);
-  return `${h}:${String(m).padStart(2,'0')}`;
+/* ---------- MM:SS helpers ---------- */
+function toMMSS(sec) {
+  if (!isFinite(sec) || sec < 0) sec = 0;
+  const m = Math.floor(sec / 60);
+  const s = sec - m * 60;
+  return `${m}:${s.toFixed(1).padStart(4, '0')}`;
 }
 function totalDuration() {
   return state.clips.reduce((a, c) => a + (c.sourceEnd - c.sourceStart), 0);
@@ -79,15 +76,10 @@ function getRulerStep(pps) {
   for (const v of nice) if (v >= targetSec) return v;
   return nice[nice.length - 1];
 }
-function minPPSFor(duration) {
-  const vw = (timelineScroll.clientWidth || 400) - PAD_LEFT - PAD_RIGHT;
-  return Math.max(0.1, vw / Math.max(duration, 1));
-}
 function updateTimeDisplay(vt) {
   $('#time-current').textContent = formatTime(vt);
   $('#time-total').textContent   = formatTime(totalDuration());
 }
-
 /* ---------- Undo/Redo ---------- */
 const history = { stack: [], index: -1 };
 function snapshot() {
@@ -95,6 +87,7 @@ function snapshot() {
   const s = {
     clips: state.clips.map(c => ({ sourceStart: c.sourceStart, sourceEnd: c.sourceEnd })),
     overlays: state.overlays.map(o => ({ ...o })),
+    music: state.music.map(m => ({ ...m })),
     muted: state.muted,
   };
   history.stack.push(JSON.stringify(s));
@@ -109,87 +102,201 @@ function updateUndoRedo() {
 function restoreHistory(snap) {
   state.clips = snap.clips.map(c => ({ ...c }));
   state.overlays = snap.overlays.map(o => ({ ...o }));
+  state.music = (snap.music || []).map(m => ({ ...m }));
   state.muted = snap.muted;
   video.muted = state.muted;
   $('#btn-mute').textContent = state.muted ? '🔇' : '🔊';
   $('#btn-mute').classList.toggle('active', state.muted);
-
   if (state.currentClipIndex >= state.clips.length) state.currentClipIndex = Math.max(0, state.clips.length - 1);
   state.vt = 0;
   if (state.clips[0]) video.currentTime = state.clips[0].sourceStart;
-
   relayout(); renderRuler(); renderOverlayPills(); renderOverlayElements();
-  positionOverlays(); updatePlayhead(); updateAllButtons();
+  renderMusicPills(); renderMusicElements();
+  positionOverlays(); updatePlayhead(); updateAllButtons(); syncMusic();
 }
 function doUndo() { if (history.index > 0) { history.index--; restoreHistory(JSON.parse(history.stack[history.index])); updateUndoRedo(); } }
 function doRedo() { if (history.index < history.stack.length - 1) { history.index++; restoreHistory(JSON.parse(history.stack[history.index])); updateUndoRedo(); } }
 $('#btn-undo').onclick = doUndo;
 $('#btn-redo').onclick = doRedo;
-
 /* ---------- Buffering ---------- */
 function showBuffering(on) { if (bufferingEl) bufferingEl.style.display = on ? 'block' : 'none'; }
-
-/* ---------- Upload vídeo ---------- */
-$('#file').onchange = async (e) => {
-  const f = e.target.files[0];
-  if (!f) return;
-  $('#info').textContent = 'Enviando...';
-  const fd = new FormData(); fd.append('video', f);
-  const res = await fetch('api/upload.php', { method: 'POST', body: fd });
-  const data = await res.json();
-  if (data.error) { $('#info').textContent = 'Erro: ' + data.error; return; }
-
+/* ---------- Navegador de timeline ---------- */
+function updateNavViewport() {
+  const contentW = timelineContent.offsetWidth;
+  const viewW    = timelineScroll.clientWidth;
+  if (contentW <= viewW + 2) { timelineNav.classList.remove('visible'); return; }
+  timelineNav.classList.add('visible');
+  const navW = timelineNav.clientWidth;
+  const scrollLeft = timelineScroll.scrollLeft;
+  const vpWidth = Math.max(36, (viewW / contentW) * navW);
+  const vpLeft  = (scrollLeft / contentW) * navW;
+  timelineNavViewport.style.left  = vpLeft + 'px';
+  timelineNavViewport.style.width = vpWidth + 'px';
+}
+timelineNavViewport.addEventListener('pointerdown', (e) => {
+  e.preventDefault(); e.stopPropagation();
+  timelineNavViewport.setPointerCapture(e.pointerId);
+  const startX  = e.clientX;
+  const startScroll = timelineScroll.scrollLeft;
+  const contentW = timelineContent.offsetWidth;
+  const viewW    = timelineScroll.clientWidth;
+  const navW     = timelineNav.clientWidth;
+  const ratio    = contentW / navW;
+  const onMove = (ev) => {
+    const dx = (ev.clientX - startX) * ratio;
+    timelineScroll.scrollLeft = Math.max(0, Math.min(contentW - viewW, startScroll + dx));
+    updateNavViewport();
+  };
+  const onUp = () => {
+    timelineNavViewport.removeEventListener('pointermove', onMove);
+    timelineNavViewport.removeEventListener('pointerup', onUp);
+    timelineNavViewport.removeEventListener('pointercancel', onUp);
+  };
+  timelineNavViewport.addEventListener('pointermove', onMove);
+  timelineNavViewport.addEventListener('pointerup', onUp);
+  timelineNavViewport.addEventListener('pointercancel', onUp);
+});
+timelineNav.addEventListener('pointerdown', (e) => {
+  if (e.target === timelineNavViewport) return;
+  e.preventDefault();
+  const navRect = timelineNav.getBoundingClientRect();
+  const navW = timelineNav.clientWidth;
+  const clickPct = (e.clientX - navRect.left) / navW;
+  const contentW = timelineContent.offsetWidth;
+  const viewW = timelineScroll.clientWidth;
+  const targetCenter = clickPct * contentW;
+  timelineScroll.scrollLeft = Math.max(0, Math.min(contentW - viewW, targetCenter - viewW / 2));
+  updateNavViewport();
+});
+/* ---------- Auto-scroll durante drag ---------- */
+const dragScroll = { raf: null, pointerX: 0, fromX: null, active: false };
+function startAutoScroll(pointerX, fromXFn) {
+  dragScroll.active = true;
+  dragScroll.pointerX = pointerX;
+  dragScroll.fromX = fromXFn;
+  if (!dragScroll.raf) tickAutoScroll();
+}
+function updateAutoScrollPointer(x) { dragScroll.pointerX = x; }
+function stopAutoScroll() {
+  dragScroll.active = false;
+  if (dragScroll.raf) { cancelAnimationFrame(dragScroll.raf); dragScroll.raf = null; }
+}
+function tickAutoScroll() {
+  if (!dragScroll.active) { dragScroll.raf = null; return; }
+  const rect = timelineScroll.getBoundingClientRect();
+  const edge = 60;
+  const x = dragScroll.pointerX;
+  let scrolled = false;
+  if (x < rect.left + edge) {
+    timelineScroll.scrollLeft = Math.max(0, timelineScroll.scrollLeft - 8);
+    scrolled = true;
+  } else if (x > rect.right - edge) {
+    timelineScroll.scrollLeft = timelineScroll.scrollLeft + 8;
+    scrolled = true;
+  }
+  if (scrolled && dragScroll.fromX) smoothSeek(dragScroll.fromX(x));
+  dragScroll.raf = requestAnimationFrame(tickAutoScroll);
+}
+/* ---------- Preparar estado do editor ---------- */
+function prepareSource(data) {
   state.source = data;
   state.clips = [];
   state.overlays = [];
+  state.music = [];
   state.selectedOverlayId = null;
   state.currentClipIndex = 0;
   state.vt = 0;
-  history.stack = []; history.index = -1;
+  state.playing = false;
+  state.muted = false;
+  history.stack = [];
+  history.index = -1;
+  $('#preview-wrap').classList.remove('active');
+  $('#result').style.display = 'none';
+  $('#progress-bar').style.display = 'none';
+  $('#status').textContent = '';
+  $('#btn-mute').textContent = '🔊';
+  $('#btn-mute').classList.remove('active');
+}
+/* ---------- Aguardar proxy ---------- */
+function startEditing(proxyUrl) {
+  video.src = proxyUrl;
+  video.load();
+  video.addEventListener('loadedmetadata', function onLoaded() {
+    video.removeEventListener('loadedmetadata', onLoaded);
+    const duration = Number(state.source.duration) || video.duration;
+    if (!Number.isFinite(duration) || duration <= 0) {
+      alert('Não foi possível identificar a duração do vídeo.');
+      window.location.href = 'index.php';
+      return;
+    }
+    state.clips = [{
+      sourceStart: 0,
+      sourceEnd: duration
+    }];
+    state.currentClipIndex = 0;
+    state.vt = 0;
+    video.currentTime = 0;
+    $('#preview-wrap').classList.add('active');
+    relayout();
+    renderRuler();
+    renderOverlayPills();
+    renderOverlayElements();
+    renderMusicPills();
+    renderMusicElements();
+    updateAllButtons();
+    updateZoomLabel();
+    updatePlayhead();
 
-  $('#info').textContent = `Gerando preview (${data.width}×${data.height}, ${formatTime(data.duration)})...`;
-  $('#upload-area').style.display = 'none';
-  await waitForProxy(data.proxy_job);
-};
-
+    snapshot();
+  }, { once: true });
+}
 async function waitForProxy(jobId) {
   while (true) {
     const res = await fetch('api/status.php?id=' + jobId);
     const j = await res.json();
-    if (j.status === 'done')  { startEditing(j.proxy_url); return; }
-    if (j.status === 'error') { $('#info').textContent = 'Erro no preview: ' + j.error; return; }
+    if (j.status === 'done') {
+      startEditing(j.proxy_url);
+      return;
+    }
+    if (j.status === 'error') {
+      $('#info').textContent = 'Erro no preview: ' + j.error;
+      alert('Não foi possível gerar o preview.');
+      window.location.href = 'index.php';
+      return;
+    }
     await new Promise(r => setTimeout(r, 800));
   }
 }
+/* ---------- Inicializar editor ---------- */
+async function loadEditorProject() {
+  const params = new URLSearchParams(window.location.search);
+  const id = params.get('id');
 
-function startEditing(proxyUrl) {
-  video.src = proxyUrl;
-  video.muted = state.muted;
-  video.addEventListener('loadedmetadata', () => {
-    const dur = isFinite(video.duration) ? video.duration : state.source.duration;
-    state.source.duration = dur;
-    const basePPS = Math.max(minPPSFor(dur), Math.min(50, 6000 / Math.max(dur, 1)));
-    zoomIndex = findClosestLevel(basePPS);
-    PPS = PPS_LEVELS[zoomIndex];
-    updateZoomLabel();
-
-    $('#info').textContent =
-      `${state.source.width}×${state.source.height} · ${formatTime(dur)} · ${getFps().toFixed(0)} fps · ` +
-      (state.source.has_audio ? 'com áudio' : 'sem áudio');
-
-    state.clips = [{ sourceStart: 0, sourceEnd: dur }];
-    state.currentClipIndex = 0;
-    state.vt = 0;
-
-    $('#preview-wrap').classList.add('active');
-    requestAnimationFrame(() => {
-      relayout(); renderRuler(); renderOverlayPills(); renderOverlayElements();
-      positionOverlays(); updatePlayhead(); updateAllButtons();
-      snapshot();
-    });
-  }, { once: true });
+  if (!id) {
+    alert('Nenhum projeto foi informado.');
+    window.location.href = 'index.php';
+    return;
+  }
+  $('#info').textContent = 'Abrindo projeto...';
+  try {
+    const res = await fetch(
+      'api/open_project.php?id=' + encodeURIComponent(id)
+    );
+    const data = await res.json();
+    if (data.error) {
+      alert(data.error);
+      window.location.href = 'index.php';
+      return;
+    }
+    prepareSource(data);
+    $('#info').textContent = 'Gerando preview...';
+    await waitForProxy(data.proxy_job);
+  } catch (err) {
+    alert('Erro ao abrir projeto: ' + err.message);
+    window.location.href = 'index.php';
+  }
 }
-
+loadEditorProject();
 /* ---------- Zoom ---------- */
 function findClosestLevel(t) {
   let b = 0, bd = Infinity;
@@ -199,22 +306,50 @@ function findClosestLevel(t) {
 function updateZoomLabel() { zoomLabel.textContent = PPS >= 1 ? `${PPS} px/s` : `${PPS.toFixed(1)} px/s`; }
 function setPPS(newPPS) {
   if (!state.clips.length) return;
-  newPPS = clamp(newPPS, minPPSFor(totalDuration()), PPS_LEVELS[PPS_LEVELS.length - 1]);
-  if (newPPS === PPS) return;
+
+  newPPS = clamp(
+    newPPS,
+    PPS_LEVELS[0],
+    PPS_LEVELS[PPS_LEVELS.length - 1]
+  );
+
+  if (newPPS === PPS) {
+    zoomIndex = findClosestLevel(PPS);
+    return;
+  }
+
   const oldPPS = PPS;
-  const vCenter = (timelineScroll.scrollLeft + timelineScroll.clientWidth / 2 - PAD_LEFT) / oldPPS;
+
+  const vCenter = (
+    timelineScroll.scrollLeft +
+    timelineScroll.clientWidth / 2 -
+    PAD_LEFT
+  ) / oldPPS;
+
   PPS = newPPS;
-  relayout(); renderRuler(); renderOverlayPills();
-  timelineScroll.scrollLeft = Math.max(0, PAD_LEFT + vCenter * PPS - timelineScroll.clientWidth / 2);
+  zoomIndex = findClosestLevel(PPS);
+
+  relayout();
+
+  // Atualiza a rolagem antes de desenhar a régua.
+  timelineScroll.scrollLeft = Math.max(
+    0,
+    PAD_LEFT + vCenter * PPS - timelineScroll.clientWidth / 2
+  );
+
+  renderRuler();
+  renderOverlayPills();
+  renderMusicPills();
+
   updatePlayhead();
   updateZoomLabel();
   positionOverlays();
+  updateNavViewport();
 }
 function zoomIn()  { if (zoomIndex < PPS_LEVELS.length - 1) { zoomIndex++; setPPS(PPS_LEVELS[zoomIndex]); } }
 function zoomOut() { if (zoomIndex > 0)                     { zoomIndex--; setPPS(PPS_LEVELS[zoomIndex]); } }
 $('#btn-zoom-in').onclick = zoomIn;
 $('#btn-zoom-out').onclick = zoomOut;
-
 /* ---------- Layout ---------- */
 function relayout() {
   const w = Math.max(PAD_LEFT + totalDuration() * PPS + PAD_RIGHT, timelineScroll.clientWidth);
@@ -222,68 +357,35 @@ function relayout() {
   ruler.style.width = w + 'px';
   trackText.style.width = w + 'px';
   trackImage.style.width = w + 'px';
+  trackMusic.style.width = w + 'px';
+  updateNavViewport();
 }
-
 /* ---------- Régua ---------- */
 function renderRuler() {
   ruler.innerHTML = '';
+
   if (!state.clips.length) return;
+
+  const fragment = document.createDocumentFragment();
+
   const total = totalDuration();
   const step = getRulerStep(PPS);
-  const showFr = PPS >= FRAME_MODE_PPS;
-  const showSub = PPS >= 400;
-  const fps = getFps();
-
-  const pad = 120;
-  const vStart = Math.max(0, (timelineScroll.scrollLeft - PAD_LEFT - pad) / PPS);
-  const vEnd   = Math.min(total, (timelineScroll.scrollLeft + timelineScroll.clientWidth - PAD_LEFT + pad) / PPS);
-  const firstTick = Math.ceil(vStart / step) * step;
-
-  for (let t = firstTick; t <= vEnd + 0.0001; t += step) {
-    const px = PAD_LEFT + t * PPS;
-    const tick = document.createElement('div');
-    tick.className = 'ruler-tick major';
-    tick.style.left = px + 'px';
-    ruler.appendChild(tick);
-    const lbl = document.createElement('div');
-    lbl.className = 'ruler-label';
-    lbl.style.left = px + 'px';
-    lbl.textContent = showFr ? formatTime(t) : formatShort(t);
-    ruler.appendChild(lbl);
-  }
-
-  if (showSub) {
-    const fStep = 1 / fps;
-    for (let t = Math.max(0, vStart); t <= Math.min(total, vEnd); t += fStep) {
-      const mod = t % step;
-      if (mod < fStep / 2 || step - mod < fStep / 2) continue;
-      const tick = document.createElement('div');
-      tick.className = 'ruler-tick frame';
-      tick.style.left = (PAD_LEFT + t * PPS) + 'px';
-      ruler.appendChild(tick);
-    }
-  }
-
+  const vStart = 0;
+  const vEnd = total;
+  // Marcadores de cortes
   let cum = 0;
+
   for (let i = 0; i < state.clips.length - 1; i++) {
     cum += state.clips[i].sourceEnd - state.clips[i].sourceStart;
-    const m = document.createElement('div');
-    m.className = 'cut-marker';
-    m.style.left = (PAD_LEFT + cum * PPS) + 'px';
-    ruler.appendChild(m);
+
+    const marker = document.createElement('div');
+    marker.className = 'cut-marker';
+    marker.style.left = (PAD_LEFT + cum * PPS) + 'px';
+
+    fragment.appendChild(marker);
   }
+  ruler.appendChild(fragment);
 }
-
-timelineScroll.addEventListener('scroll', () => {
-  if (!state.clips.length) return;
-  if (scrollRaf) return;
-  scrollRaf = requestAnimationFrame(() => {
-    scrollRaf = null;
-    renderRuler();
-    positionOverlays();
-  });
-}, { passive: true });
-
 /* ---------- Tempo virtual ---------- */
 function getVirtualTime() { return state.vt; }
 function syncVtFromVideo() {
@@ -310,7 +412,6 @@ function updatePlayhead() {
   updateTimeDisplay(vt);
   updateOverlayVisibility();
 }
-
 /* ---------- Seek ---------- */
 let seekTargetVt = null, seekRaf = null, pendingSeekTarget = null, seekRetries = 0;
 const MAX_SEEK_RETRIES = 5;
@@ -333,10 +434,11 @@ function applySeek(vt) {
       updateTimeDisplay(vt);
       updateOverlayVisibility();
       updateAllButtons();
-      if (Math.abs(video.currentTime - target) < 0.03) return;
+      if (Math.abs(video.currentTime - target) < 0.03) { syncMusic(); return; }
       pendingSeekTarget = target; seekRetries = 0;
       if (!isSeekable(target)) showBuffering(true);
       try { video.currentTime = target; } catch (_) { showBuffering(false); pendingSeekTarget = null; }
+      syncMusic();
       return;
     }
     cum += d;
@@ -347,7 +449,6 @@ function smoothSeek(vt) {
   if (seekRaf) return;
   seekRaf = requestAnimationFrame(() => { seekRaf = null; if (seekTargetVt != null) applySeek(seekTargetVt); });
 }
-
 /* ---------- Playback ---------- */
 function setPlaying(play) {
   if (play) {
@@ -358,16 +459,23 @@ function setPlaying(play) {
       if (video.currentTime < c.sourceStart || video.currentTime >= c.sourceEnd) video.currentTime = c.sourceStart;
     }
     state.playing = true;
-    $('#btn-play').textContent = '⏸';
+    $('#btn-play').textContent = '||';
+    syncMusic();
     video.play().catch(() => { state.playing = false; $('#btn-play').textContent = '▶'; });
     requestAnimationFrame(tick);
-  } else video.pause();
+  } else {
+  state.playing = false;
+  $('#btn-play').textContent = '▶';
+    video.pause();
+    pauseAllMusic();
+  }
 }
 function tick() {
   if (!state.playing) return;
   const c = state.clips[state.currentClipIndex];
   if (!c) { state.playing = false; return; }
   syncVtFromVideo();
+  syncMusic();
   if (video.currentTime >= c.sourceEnd - 0.03) {
     if (state.currentClipIndex < state.clips.length - 1) {
       state.currentClipIndex++;
@@ -375,6 +483,7 @@ function tick() {
     } else {
       video.pause(); video.currentTime = c.sourceEnd;
       state.playing = false; $('#btn-play').textContent = '▶';
+      pauseAllMusic();
       updatePlayhead(); return;
     }
   }
@@ -382,9 +491,8 @@ function tick() {
   requestAnimationFrame(tick);
 }
 $('#btn-play').onclick = () => { if (state.clips.length) setPlaying(!state.playing); };
-
-video.addEventListener('play',  () => { if (!state.playing) { state.playing = true; $('#btn-play').textContent = '⏸'; requestAnimationFrame(tick); } });
-video.addEventListener('pause', () => { if (state.playing) { state.playing = false; $('#btn-play').textContent = '▶'; updatePlayhead(); } });
+video.addEventListener('play',  () => { if (!state.playing) { state.playing = true; $('#btn-play').textContent = '||'; requestAnimationFrame(tick); } });
+video.addEventListener('pause', () => { if (state.playing) { state.playing = false; $('#btn-play').textContent = '▶'; updatePlayhead(); pauseAllMusic(); } });
 video.addEventListener('seeking', () => {
   const c = state.clips[state.currentClipIndex]; if (!c) return;
   const t = video.currentTime;
@@ -393,7 +501,7 @@ video.addEventListener('seeking', () => {
     if (idx >= 0) state.currentClipIndex = idx;
   }
 });
-video.addEventListener('seeked', () => { pendingSeekTarget = null; seekRetries = 0; showBuffering(false); });
+video.addEventListener('seeked', () => { pendingSeekTarget = null; seekRetries = 0; showBuffering(false); syncMusic(); });
 video.addEventListener('waiting', () => showBuffering(true));
 video.addEventListener('stalled', () => showBuffering(true));
 video.addEventListener('playing', () => showBuffering(false));
@@ -404,8 +512,16 @@ video.addEventListener('progress', () => {
   if (Math.abs(video.currentTime - pendingSeekTarget) > 0.5) { seekRetries++; try { video.currentTime = pendingSeekTarget; } catch (_) {} }
   else pendingSeekTarget = null;
 });
-window.addEventListener('resize', () => { positionOverlays(); });
-
+window.addEventListener('resize', () => {
+  if (!state.clips.length) { positionOverlays(); return; }
+  relayout();
+  renderRuler();
+  renderOverlayPills();
+  renderMusicPills();
+  positionOverlays();
+  updatePlayhead();
+  updateNavViewport();
+});
 /* ---------- Régua: tap = seek ---------- */
 ruler.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
@@ -425,18 +541,24 @@ ruler.addEventListener('pointerdown', (e) => {
   document.addEventListener('pointerup', onUp);
   document.addEventListener('pointercancel', onCancel);
 });
-
 /* ---------- Playhead handle ---------- */
 playheadHandle.addEventListener('pointerdown', (e) => {
   e.preventDefault(); e.stopPropagation();
   playheadHandle.setPointerCapture(e.pointerId);
   suppressAutoScroll = true;
-  const rect = timelineContent.getBoundingClientRect();
-  const fromX = x => clamp((x - rect.left - PAD_LEFT) / PPS, 0, totalDuration());
+  const fromX = (x) => {
+    const r = timelineContent.getBoundingClientRect();
+    return clamp((x - r.left - PAD_LEFT) / PPS, 0, totalDuration());
+  };
   smoothSeek(fromX(e.clientX));
-  const onMove = ev => smoothSeek(fromX(ev.clientX));
+  startAutoScroll(e.clientX, fromX);
+  const onMove = (ev) => {
+    updateAutoScrollPointer(ev.clientX);
+    smoothSeek(fromX(ev.clientX));
+  };
   const onUp = () => {
     suppressAutoScroll = false;
+    stopAutoScroll();
     playheadHandle.removeEventListener('pointermove', onMove);
     playheadHandle.removeEventListener('pointerup', onUp);
     playheadHandle.removeEventListener('pointercancel', onUp);
@@ -446,22 +568,17 @@ playheadHandle.addEventListener('pointerdown', (e) => {
   playheadHandle.addEventListener('pointerup', onUp);
   playheadHandle.addEventListener('pointercancel', onUp);
 });
-
 /* ---------- Tap / double-tap ---------- */
-const tapState = { id: null, time: 0 };
-function registerTap(id, onSingle, onDouble) {
+let lastTapId = null, lastTapTime = 0;
+function isDoubleTap(id) {
   const now = Date.now();
-  if (tapState.id === id && now - tapState.time < 400) {
-    onDouble && onDouble();
-    tapState.id = null;
-    tapState.time = 0;
-  } else {
-    tapState.id = id;
-    tapState.time = now;
-    onSingle && onSingle();
+  if (lastTapId === id && now - lastTapTime < 400) {
+    lastTapId = null; lastTapTime = 0;
+    return true;
   }
+  lastTapId = id; lastTapTime = now;
+  return false;
 }
-
 /* ---------- Botões de clipe + overlay ---------- */
 function updateAllButtons() {
   const idx = state.currentClipIndex;
@@ -521,37 +638,28 @@ function toggleMute() {
   snapshot();
 }
 $('#btn-mute').onclick = toggleMute;
-
-/* ---------- Hierarquia (z-order) ---------- */
+/* ---------- Hierarquia ---------- */
 function moveOverlayForward() {
   if (!state.selectedOverlayId) return;
   const idx = state.overlays.findIndex(o => o.id === state.selectedOverlayId);
   if (idx < 0 || idx >= state.overlays.length - 1) return;
   [state.overlays[idx], state.overlays[idx + 1]] = [state.overlays[idx + 1], state.overlays[idx]];
-  renderOverlayElements();
-  renderOverlayPills();
-  updateOverlayVisibility();
-  snapshot();
+  renderOverlayElements(); renderOverlayPills(); updateOverlayVisibility(); snapshot();
 }
 function moveOverlayBackward() {
   if (!state.selectedOverlayId) return;
   const idx = state.overlays.findIndex(o => o.id === state.selectedOverlayId);
   if (idx <= 0) return;
   [state.overlays[idx], state.overlays[idx - 1]] = [state.overlays[idx - 1], state.overlays[idx]];
-  renderOverlayElements();
-  renderOverlayPills();
-  updateOverlayVisibility();
-  snapshot();
+  renderOverlayElements(); renderOverlayPills(); updateOverlayVisibility(); snapshot();
 }
 $('#btn-overlay-front').onclick = moveOverlayForward;
 $('#btn-overlay-back').onclick  = moveOverlayBackward;
-
-/* ---------- Overlays: pílulas por trilha ---------- */
+/* ---------- Overlays: pílulas ---------- */
 function renderOverlayPills() {
   trackText.innerHTML = '<span class="track-label">T</span>';
   trackImage.innerHTML = '<span class="track-label">🖼</span>';
   if (!state.clips.length) return;
-
   state.overlays.forEach(ov => {
     const track = ov.type === 'text' ? trackText : trackImage;
     const el = document.createElement('div');
@@ -559,15 +667,11 @@ function renderOverlayPills() {
     if (ov.id === state.selectedOverlayId) el.classList.add('selected');
     el.style.left = (PAD_LEFT + ov.tStart * PPS) + 'px';
     el.style.width = Math.max(16, (ov.tEnd - ov.tStart) * PPS) + 'px';
-
     const label = document.createElement('span');
-    label.style.overflow = 'hidden';
-    label.style.textOverflow = 'ellipsis';
-    label.style.pointerEvents = 'none';
-    label.style.whiteSpace = 'nowrap';
+    label.style.overflow = 'hidden'; label.style.textOverflow = 'ellipsis';
+    label.style.pointerEvents = 'none'; label.style.whiteSpace = 'nowrap';
     label.textContent = ov.type === 'text' ? (ov.text || '').slice(0, 20) : '🖼';
     el.appendChild(label);
-
     const lh = document.createElement('div');
     lh.className = 'ov-handle left';
     lh.addEventListener('pointerdown', e => startOverlayDrag(e, ov, 'left'));
@@ -576,7 +680,6 @@ function renderOverlayPills() {
     rh.className = 'ov-handle right';
     rh.addEventListener('pointerdown', e => startOverlayDrag(e, ov, 'right'));
     el.appendChild(rh);
-
     el.addEventListener('pointerdown', (e) => {
       if (e.target === lh || e.target === rh) return;
       startOverlayDrag(e, ov, 'move');
@@ -587,13 +690,10 @@ function renderOverlayPills() {
 function startOverlayDrag(e, ov, mode) {
   e.preventDefault(); e.stopPropagation();
   state.selectedOverlayId = ov.id;
-  updateAllButtons();
-  renderOverlayPills();
-  updateOverlaySelectionVisual();
+  updateAllButtons(); renderOverlayPills(); updateOverlaySelectionVisual();
   const startX = e.clientX;
   const oS = ov.tStart, oE = ov.tEnd;
   let moved = false;
-
   const onMove = (ev) => {
     if (Math.abs(ev.clientX - startX) > 4) moved = true;
     const dSec = (ev.clientX - startX) / PPS;
@@ -609,31 +709,162 @@ function startOverlayDrag(e, ov, mode) {
     } else {
       ov.tEnd = clamp(oE + dSec, oS + MIN_OVERLAY_DURATION, totalDuration());
     }
-    renderOverlayPills();
-    updateOverlayVisibility();
+    renderOverlayPills(); updateOverlayVisibility();
   };
   const onUp = () => {
     document.removeEventListener('pointermove', onMove);
     document.removeEventListener('pointerup', onUp);
     document.removeEventListener('pointercancel', onUp);
-    if (moved) {
-      snapshot();
-    } else if (mode === 'move') {
-      registerTap(ov.id, null, () => {
-        if (ov.type === 'text') openTextModal(ov);
-        else if (ov.type === 'image') openImageEditModal(ov);
-      });
+    if (moved) snapshot();
+        else if (mode === 'move' && isDoubleTap(ov.id)) {
+      if (ov.type === 'text') openTextModal(ov);
+      else if (ov.type === 'image') openImageEditModal(ov);
     }
   };
   document.addEventListener('pointermove', onMove);
   document.addEventListener('pointerup', onUp);
   document.addEventListener('pointercancel', onUp);
 }
+/* ---------- Música: pílulas ---------- */
+function renderMusicPills() {
+  trackMusic.innerHTML = '<span class="track-label">🎵</span>';
+  if (!state.clips.length) return;
+  state.music.forEach(m => {
+    const el = document.createElement('div');
+    el.className = 'overlay-pill music';
+    el.style.left = (PAD_LEFT + m.tStart * PPS) + 'px';
+    el.style.width = Math.max(16, (m.tEnd - m.tStart) * PPS) + 'px';
+    const label = document.createElement('span');
+    label.style.overflow = 'hidden';
+    label.style.textOverflow = 'ellipsis';
+    label.style.pointerEvents = 'none';
+    label.style.whiteSpace = 'nowrap';
+    label.className = 'music-duration';
+    const used = m.tEnd - m.tStart;
+    const total = m.duration || 0;
+    label.textContent = `🎵 ${toMMSS(used)} / ${toMMSS(total)}`;
+    el.appendChild(label);
+    const lh = document.createElement('div');
+    lh.className = 'ov-handle left';
+    lh.addEventListener('pointerdown', e => startMusicDrag(e, m, 'left'));
+    el.appendChild(lh);
+    const rh = document.createElement('div');
+    rh.className = 'ov-handle right';
+    rh.addEventListener('pointerdown', e => startMusicDrag(e, m, 'right'));
+    el.appendChild(rh);
+    el.addEventListener('pointerdown', (e) => {
+      if (e.target === lh || e.target === rh) return;
+      startMusicDrag(e, m, 'move');
+    });
+    trackMusic.appendChild(el);
+  });
+}
+function startMusicDrag(e, m, mode) {
+  e.preventDefault(); e.stopPropagation();
+  const startX = e.clientX;
+  const oS = m.tStart, oE = m.tEnd, oSS = m.sourceStart;
+  let moved = false;
+  const onMove = (ev) => {
+    if (Math.abs(ev.clientX - startX) > 4) moved = true;
+    const dSec = (ev.clientX - startX) / PPS;
 
+    if (mode === 'move') {
+      let ns = oS + dSec, ne = oE + dSec;
+      const len = oE - oS;
+      const maxT = totalDuration();
+      if (ns < 0) { ns = 0; ne = len; }
+      if (ne > maxT) { ne = maxT; ns = ne - len; if (ns < 0) ns = 0; }
+      m.tStart = ns; m.tEnd = ne;
+    } else if (mode === 'left') {
+      let nStart = Math.max(0, Math.min(oE - MIN_OVERLAY_DURATION, oS + dSec));
+      let nSrc = oSS + (nStart - oS);
+      if (nSrc < 0) { nStart -= nSrc; nSrc = 0; }
+      m.tStart = nStart; m.sourceStart = nSrc;
+    } else {
+      const maxByFile = oS + Math.max(0, m.duration - m.sourceStart);
+      const maxByTimeline = totalDuration();
+      const maxEnd = Math.min(maxByFile, maxByTimeline);
+      m.tEnd = Math.max(oS + MIN_OVERLAY_DURATION, Math.min(maxEnd, oE + dSec));
+    }
+    renderMusicPills();
+    syncMusic();
+  };
+  const onUp = () => {
+    document.removeEventListener('pointermove', onMove);
+    document.removeEventListener('pointerup', onUp);
+    document.removeEventListener('pointercancel', onUp);
+    if (moved) snapshot();
+    else if (isDoubleTap(m.id)) openAudioModal(m);
+    };
+  document.addEventListener('pointermove', onMove);
+  document.addEventListener('pointerup', onUp);
+  document.addEventListener('pointercancel', onUp);
+}
+/* ---------- Música: elementos de áudio ---------- */
+function renderMusicElements() {
+  for (const [id, a] of audioEls) {
+    if (!state.music.find(m => m.id === id)) {
+      try { a.pause(); a.src = ''; } catch (_) {}
+      audioEls.delete(id);
+    }
+  }
+  state.music.forEach(m => {
+    let a = audioEls.get(m.id);
+    if (!a) {
+      a = new Audio();
+      a.preload = 'auto';
+      a._starting = false;
+      audioEls.set(m.id, a);
+    }
+    const wantSrc = `uploads/${m.srcId}.${m.ext}`;
+    if (!a.src || !a.src.endsWith(wantSrc)) {
+        a.src = wantSrc;
+        try { a.load(); } catch (_) {}
+    }
+  });
+}
+function syncMusic() {
+  if (!state.music.length) return;
+  const vt = state.vt;
+  const playing = state.playing;
+
+  state.music.forEach(m => {
+    const a = audioEls.get(m.id);
+    if (!a) return;
+    const inRange = vt >= m.tStart && vt <= m.tEnd;
+
+        if (!playing || !inRange) {
+      if (!a.paused) a.pause();
+      return;
+    }
+
+    const wantPos = m.sourceStart + (vt - m.tStart);
+    if (Math.abs(a.currentTime - wantPos) > 0.15) {
+      try { a.currentTime = wantPos; } catch (_) {}
+    }
+
+    if (a.paused && !a._starting) {
+      a._starting = true;
+      a.play()
+        .catch(() => {})                 // autoplay bloqueado: silencioso
+        .finally(() => { a._starting = false; });
+    }
+    const rel = vt - m.tStart;
+    const dur = m.tEnd - m.tStart;
+    let vol = m.volume;
+    if (m.fadeIn > 0 && rel < m.fadeIn) vol *= rel / m.fadeIn;
+    if (m.fadeOut > 0 && rel > dur - m.fadeOut) vol *= (dur - rel) / m.fadeOut;
+    a.volume = Math.max(0, Math.min(1, vol));
+  });
+}
+function pauseAllMusic() {
+  for (const a of audioEls.values()) {
+    if (!a.paused) a.pause();
+  }
+} 
 /* ---------- Overlays: elementos no preview ---------- */
 function renderOverlayElements() {
   overlayLayer.innerHTML = '';
-  // A ORDEM do array é o z-order: quem vem depois renderiza em cima.
   state.overlays.forEach(ov => {
     let el;
     if (ov.type === 'text') {
@@ -644,23 +875,17 @@ function renderOverlayElements() {
     } else {
       el = document.createElement('div');
       el.className = 'preview-image-wrapper';
-
       const delBtn = document.createElement('button');
       delBtn.className = 'delete-btn';
       delBtn.textContent = '×';
       delBtn.title = 'Apagar imagem';
       delBtn.addEventListener('pointerdown', e => e.stopPropagation());
-      delBtn.addEventListener('click', e => {
-        e.stopPropagation(); e.preventDefault();
-        removeOverlay(ov.id);
-      });
+      delBtn.addEventListener('click', e => { e.stopPropagation(); e.preventDefault(); removeOverlay(ov.id); });
       el.appendChild(delBtn);
-
       const handle = document.createElement('div');
       handle.className = 'resize-handle';
       handle.addEventListener('pointerdown', e => startImageResize(e, ov));
       el.appendChild(handle);
-
       el.addEventListener('pointerdown', e => {
         if (e.target === handle || e.target === delBtn) return;
         startPreviewMove(e, ov);
@@ -672,17 +897,11 @@ function renderOverlayElements() {
   positionOverlays();
   updateOverlayVisibility();
 }
-
 function removeOverlay(id) {
   state.overlays = state.overlays.filter(o => o.id !== id);
   if (state.selectedOverlayId === id) state.selectedOverlayId = null;
-  renderOverlayPills();
-  renderOverlayElements();
-  updateOverlayVisibility();
-  updateAllButtons();
-  snapshot();
+  renderOverlayPills(); renderOverlayElements(); updateOverlayVisibility(); updateAllButtons(); snapshot();
 }
-
 function getVideoContentRect() {
   const r = video.getBoundingClientRect();
   const srcW = state.source && state.source.width ? state.source.width : r.width;
@@ -693,7 +912,6 @@ function getVideoContentRect() {
   else { h = r.height; w = h * sa; x = r.left + (r.width - w) / 2; y = r.top; }
   return { left: x, top: y, width: w, height: h };
 }
-
 function positionOverlays() {
   if (!state.overlays.length) return;
   const v = getVideoContentRect();
@@ -702,7 +920,6 @@ function positionOverlays() {
   overlayLayer.style.top = (v.top - c.top) + 'px';
   overlayLayer.style.width = v.width + 'px';
   overlayLayer.style.height = v.height + 'px';
-
   state.overlays.forEach(ov => {
     const el = overlayLayer.querySelector(`[data-ov-id="${ov.id}"]`);
     if (!el) return;
@@ -722,8 +939,7 @@ function positionOverlays() {
       el.style.width  = dispW + 'px';
       el.style.height = dispH + 'px';
       el.style.backgroundImage = `url('uploads/${ov.srcId}.${ov.ext}')`;
-      el.style.backgroundSize =
-        `${dispW / (ov.cropW || 1)}px ${dispH / (ov.cropH || 1)}px`;
+      el.style.backgroundSize = `${dispW / (ov.cropW || 1)}px ${dispH / (ov.cropH || 1)}px`;
       el.style.backgroundPosition =
         `${-(ov.cropX || 0) * (dispW / (ov.cropW || 1))}px ` +
         `${-(ov.cropY || 0) * (dispH / (ov.cropH || 1))}px`;
@@ -731,7 +947,6 @@ function positionOverlays() {
   });
   updateOverlaySelectionVisual();
 }
-
 function updateOverlayVisibility() {
   if (!state.overlays.length) return;
   state.overlays.forEach(ov => {
@@ -742,7 +957,6 @@ function updateOverlayVisibility() {
   });
   positionOverlays();
 }
-
 function updateOverlaySelectionVisual() {
   state.overlays.forEach(ov => {
     const el = overlayLayer.querySelector(`[data-ov-id="${ov.id}"]`);
@@ -755,19 +969,14 @@ function updateOverlaySelectionVisual() {
   if (f) f.disabled = !hasOv;
   if (b) b.disabled = !hasOv;
 }
-
 function startPreviewMove(e, ov) {
   e.preventDefault(); e.stopPropagation();
   state.selectedOverlayId = ov.id;
-  updateOverlaySelectionVisual();
-  updateAllButtons();
-  renderOverlayPills();
-
+  updateOverlaySelectionVisual(); updateAllButtons(); renderOverlayPills();
   const v = getVideoContentRect();
   const startX = e.clientX, startY = e.clientY;
   const oX = ov.x, oY = ov.y;
   let moved = false;
-
   const el = overlayLayer.querySelector(`[data-ov-id="${ov.id}"]`);
   let clampW, clampH;
   if (ov.type === 'text') {
@@ -775,14 +984,9 @@ function startPreviewMove(e, ov) {
       clampW = el.offsetWidth / v.width;
       clampH = el.offsetHeight / v.height;
     } else {
-      clampW = 0.3;
-      clampH = ov.fontSize || 0.08;
+      clampW = 0.3; clampH = ov.fontSize || 0.08;
     }
-  } else {
-    clampW = ov.w;
-    clampH = ov.h;
-  }
-
+  } else { clampW = ov.w; clampH = ov.h; }
   const onMove = (ev) => {
     if (Math.abs(ev.clientX - startX) > 4 || Math.abs(ev.clientY - startY) > 4) moved = true;
     const dx = (ev.clientX - startX) / v.width;
@@ -796,28 +1000,23 @@ function startPreviewMove(e, ov) {
     document.removeEventListener('pointerup', onUp);
     document.removeEventListener('pointercancel', onUp);
     if (moved) snapshot();
-    else registerTap(ov.id, null, () => {
+    else if (isDoubleTap(ov.id)) {
       if (ov.type === 'text') openTextModal(ov);
       else if (ov.type === 'image') openImageEditModal(ov);
-    });
+    }
   };
   document.addEventListener('pointermove', onMove);
   document.addEventListener('pointerup', onUp);
   document.addEventListener('pointercancel', onUp);
 }
-
 function startImageResize(e, ov) {
   e.preventDefault(); e.stopPropagation();
   state.selectedOverlayId = ov.id;
-  updateOverlaySelectionVisual();
-  updateAllButtons();
-  renderOverlayPills();
-
+  updateOverlaySelectionVisual(); updateAllButtons(); renderOverlayPills();
   const v = getVideoContentRect();
   const startX = e.clientX, startY = e.clientY;
   const oW = ov.w, oH = ov.h;
   let moved = false;
-
   const onMove = (ev) => {
     if (Math.abs(ev.clientX - startX) > 2 || Math.abs(ev.clientY - startY) > 2) moved = true;
     const dw = (ev.clientX - startX) / v.width;
@@ -836,29 +1035,22 @@ function startImageResize(e, ov) {
   document.addEventListener('pointerup', onUp);
   document.addEventListener('pointercancel', onUp);
 }
-
 /* ---------- Adicionar texto ---------- */
 $('#btn-add-text').onclick = () => {
   if (!state.clips.length) return;
   const vt = getVirtualTime();
   const ov = {
     id: 'ov_' + Math.random().toString(36).slice(2, 10),
-    type: 'text',
-    text: 'Novo texto',
-    tStart: vt,
-    tEnd: Math.min(vt + 3, totalDuration()),
-    x: 0.1, y: 0.4, w: 0.8,
-    fontSize: 0.08,
-    color: '#ffffff',
-    bg: 'rgba(0,0,0,0.6)',
-    rotation: 0,
+    type: 'text', text: 'Novo texto',
+    tStart: vt, tEnd: Math.min(vt + 3, totalDuration()),
+    x: 0.1, y: 0.4, w: 0.8, fontSize: 0.08, color: '#ffffff',
+    bg: 'rgba(0,0,0,0.6)', rotation: 0,
   };
   state.overlays.push(ov);
   state.selectedOverlayId = ov.id;
   renderOverlayPills(); renderOverlayElements(); updateOverlayVisibility(); updateAllButtons();
   openTextModal(ov, true);
 };
-
 /* ---------- Modal de texto ---------- */
 function openTextModal(ov, isNew = false) {
   editingOverlayId = ov.id;
@@ -876,9 +1068,7 @@ function openTextModal(ov, isNew = false) {
 }
 function closeTextModal() {
   textModal.classList.remove('open');
-  editingOverlayId = null;
-  isNewOverlay = false;
-  originalOverlayState = null;
+  editingOverlayId = null; isNewOverlay = false; originalOverlayState = null;
 }
 $('#modal-rotation').addEventListener('input', (e) => {
   const deg = parseInt(e.target.value, 10) || 0;
@@ -887,13 +1077,11 @@ $('#modal-rotation').addEventListener('input', (e) => {
   if (ov) { ov.rotation = deg; positionOverlays(); }
 });
 $('#modal-cancel').onclick = () => {
-  // Restaura estado original (rotação, cor, texto, etc.)
   if (originalOverlayState && !isNewOverlay && editingOverlayId) {
     const ov = state.overlays.find(o => o.id === editingOverlayId);
     if (ov) Object.assign(ov, originalOverlayState);
     renderOverlayPills(); renderOverlayElements(); updateOverlayVisibility();
   }
-  // Se for criação nova, remove o overlay
   if (isNewOverlay && editingOverlayId) {
     const id = editingOverlayId;
     state.overlays = state.overlays.filter(o => o.id !== id);
@@ -924,41 +1112,31 @@ $('#modal-delete').onclick = () => {
   renderOverlayPills(); renderOverlayElements(); updateOverlayVisibility(); updateAllButtons();
   snapshot();
 };
-
 /* ---------- Adicionar imagem ---------- */
 $('#btn-add-image').onclick = () => { if (state.clips.length) $('#image-file').click(); };
 $('#image-file').onchange = async (e) => {
-  const f = e.target.files[0];
-  e.target.value = '';
+  const f = e.target.files[0]; e.target.value = '';
   if (!f) return;
-
   const localUrl = URL.createObjectURL(f);
-
   openCropModal({
     srcUrl: localUrl,
     cropX: 0, cropY: 0, cropW: 1, cropH: 1,
-    confirmLabel: 'Adicionar',
-    showDelete: false,
+    confirmLabel: 'Adicionar', showDelete: false,
     onConfirm: async (cx, cy, cw, ch) => {
       const fd = new FormData(); fd.append('image', f);
       const res = await fetch('api/upload_asset.php', { method: 'POST', body: fd });
       const data = await res.json();
       if (data.error) { alert(data.error); return; }
-
       const w = 0.3;
       const aspect = data.w > 0 ? data.h / data.w : 1;
       const videoAspect = (state.source.width || 1920) / (state.source.height || 1080);
       const dispAspect = (cw / ch) * aspect;
       const hFinal = clamp(w / dispAspect * videoAspect, 0.03, 1);
-
       const ov = {
         id: 'ov_' + Math.random().toString(36).slice(2, 10),
-        type: 'image',
-        srcId: data.id, ext: data.ext,
-        tStart: state.vt,
-        tEnd: Math.min(state.vt + 3, totalDuration()),
-        x: (1 - w) / 2,
-        y: Math.max(0.02, (1 - hFinal) / 2),
+        type: 'image', srcId: data.id, ext: data.ext,
+        tStart: state.vt, tEnd: Math.min(state.vt + 3, totalDuration()),
+        x: (1 - w) / 2, y: Math.max(0.02, (1 - hFinal) / 2),
         w: w, h: hFinal,
         cropX: cx, cropY: cy, cropW: cw, cropH: ch,
       };
@@ -970,14 +1148,11 @@ $('#image-file').onchange = async (e) => {
     onCancel: () => { URL.revokeObjectURL(localUrl); },
   });
 };
-
 function openImageEditModal(ov) {
   openCropModal({
     srcUrl: `uploads/${ov.srcId}.${ov.ext}`,
-    cropX: ov.cropX || 0, cropY: ov.cropY || 0,
-    cropW: ov.cropW || 1, cropH: ov.cropH || 1,
-    confirmLabel: 'Salvar',
-    showDelete: true,
+    cropX: ov.cropX || 0, cropY: ov.cropY || 0, cropW: ov.cropW || 1, cropH: ov.cropH || 1,
+    confirmLabel: 'Salvar', showDelete: true,
     onConfirm: (cx, cy, cw, ch) => {
       const oldCropAspect = (ov.cropW || 1) / (ov.cropH || 1);
       const newCropAspect = cw / ch;
@@ -990,7 +1165,250 @@ function openImageEditModal(ov) {
     onDelete: () => removeOverlay(ov.id),
   });
 }
+/* ---------- Adicionar música ---------- */
+$('#btn-add-music').onclick = () => { if (state.clips.length) $('#music-file').click(); };
+$('#music-file').onchange = async (e) => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  const fd = new FormData(); fd.append('image', f); // mesmo endpoint, campo 'image'
+  const res = await fetch('api/upload_asset.php', { method: 'POST', body: fd });
+  const data = await res.json();
+  if (data.error) { alert(data.error); return; }
+  if (data.type !== 'audio') { alert('Formato inesperado'); return; }
+ const dur = data.duration || 30;
+const availableTimeline = totalDuration() - state.vt;
+const availableMusic = dur;
+const defaultUsed = Math.min(availableMusic, availableTimeline, 30);
+if (defaultUsed < MIN_OVERLAY_DURATION) {
+  alert('Não há espaço na timeline para a música');
+  return;
+}
+const m = {
+  id: 'mus_' + Math.random().toString(36).slice(2, 10),
+  srcId: data.id, ext: data.ext,
+  duration: dur,
+  tStart: state.vt,
+  tEnd: state.vt + defaultUsed,
+  sourceStart: 0,
+  volume: 1.0,
+  fadeIn: 0,
+  fadeOut: 0,
+};
+  state.music.push(m);
+  renderMusicPills(); renderMusicElements(); syncMusic();
+  snapshot();
+  openAudioModal(m);
+};
+/* ---------- Modal de música (régua de corte) ---------- */
+const audioPreviewEl = new Audio();
+audioPreviewEl.preload = 'auto';
+let audioPreviewRAF = null;
+const audioModalState = {
+  m: null,
+  sourceStart: 0,
+  sourceEnd: 0,
+  original: null,
+  playing: false,
+};
+function openAudioModal(m) {
+  audioModalState.m = m;
+  audioModalState.sourceStart = m.sourceStart || 0;
+  audioModalState.sourceEnd = Math.min(
+    (m.sourceStart || 0) + (m.tEnd - m.tStart),
+    m.duration
+  );
+  audioModalState.original = {
+    sourceStart: m.sourceStart || 0,
+    tEnd: m.tEnd,
+    volume: m.volume,
+  };
+  audioModalState.playing = false;
+  $('#audio-volume').value = Math.round(m.volume * 100);
+  $('#audio-volume-value').textContent = Math.round(m.volume * 100) + '%';
+  $('#audio-total-time').textContent = toMMSS(m.duration);
+  $('#audio-current-time').textContent = '0:00';
+  $('#audio-play-btn').textContent = '▶ Ouvir';
+  audioPreviewEl.src = `uploads/${m.srcId}.${m.ext}`;
+  audioPreviewEl.volume = Math.min(1, m.volume);
+  audioPreviewEl.currentTime = audioModalState.sourceStart;
+  audioModal.classList.add('open');
+  setPlaying(false);
+  pauseAllMusic();
+  requestAnimationFrame(updateAudioTrimVisual);
+}
+function closeAudioModal() {
+  if (audioPreviewRAF) { cancelAnimationFrame(audioPreviewRAF); audioPreviewRAF = null; }
+  audioPreviewEl.pause();
+  audioModalState.playing = false;
+  audioModal.classList.remove('open');
+  audioModalState.m = null;
+  audioModalState.original = null;
+  $('#audio-play-btn').textContent = '▶ Ouvir';
+}
+function updateAudioTrimVisual() {
+  const m = audioModalState.m;
+  if (!m || m.duration <= 0) return;
+  const total = m.duration;
+  const trim = $('#audio-trim-region');
+  trim.style.left  = ((audioModalState.sourceStart / total) * 100) + '%';
+  trim.style.width = (((audioModalState.sourceEnd - audioModalState.sourceStart) / total) * 100) + '%';
+  const pos = audioPreviewEl.currentTime || 0;
+  $('#audio-playhead').style.left = Math.min(100, (pos / total) * 100) + '%';
+  $('#audio-current-time').textContent = toMMSS(pos);
+  const used = audioModalState.sourceEnd - audioModalState.sourceStart;
+  $('#audio-preview-info').textContent =
+    'Trecho: ' + toMMSS(used) +
+    ' (' + toMMSS(audioModalState.sourceStart) + ' → ' + toMMSS(audioModalState.sourceEnd) + ')';
+}
+/* Play/pause do preview */
+$('#audio-play-btn').onclick = () => {
+  const m = audioModalState.m;
+  if (!m) return;
+  if (audioModalState.playing) {
+    audioPreviewEl.pause();
+    audioModalState.playing = false;
+    $('#audio-play-btn').textContent = '▶ Ouvir';
+    if (audioPreviewRAF) { cancelAnimationFrame(audioPreviewRAF); audioPreviewRAF = null; }
+    return;
+  }
+  if (audioPreviewEl.currentTime >= m.duration - 0.05) audioPreviewEl.currentTime = 0;
+  audioPreviewEl.play().catch(() => {});
+  audioModalState.playing = true;
+  $('#audio-play-btn').textContent = '⏸ Parar';
+  const tickAudio = () => {
+    if (!audioModalState.playing) return;
+    updateAudioTrimVisual();
+    if (audioPreviewEl.currentTime >= m.duration - 0.05) {
+      audioPreviewEl.pause();
+      audioModalState.playing = false;
+      $('#audio-play-btn').textContent = '▶ Ouvir';
+      return;
+    }
+    audioPreviewRAF = requestAnimationFrame(tickAudio);
+  };
+  audioPreviewRAF = requestAnimationFrame(tickAudio);
+};
+/* Clique na régua = seek */
+$('#audio-ruler-track').addEventListener('pointerdown', (e) => {
+  if (e.target.classList.contains('audio-trim-handle')) return;
+  if (e.target.id === 'audio-trim-region') return;
+  e.preventDefault();
+  const rect = e.currentTarget.getBoundingClientRect();
+  const pct = clamp((e.clientX - rect.left) / rect.width, 0, 1);
+  audioPreviewEl.currentTime = pct * audioModalState.m.duration;
+  updateAudioTrimVisual();
+});
+/* Arrastar bordas (recorte live) */
+document.querySelectorAll('.audio-trim-handle').forEach(h => {
+  h.addEventListener('pointerdown', (e) => {
+    e.preventDefault(); e.stopPropagation();
+    const side = h.classList.contains('left') ? 'left' : 'right';
+    const rect = $('#audio-ruler-track').getBoundingClientRect();
+    const pxPerSec = rect.width / audioModalState.m.duration;
+    const startX = e.clientX;
+    const origStart = audioModalState.sourceStart;
+    const origEnd = audioModalState.sourceEnd;
+    const maxUsed = totalDuration() - audioModalState.m.tStart;
+    const onMove = (ev) => {
+      const dSec = (ev.clientX - startX) / pxPerSec;
+      if (side === 'left') {
+        let ns = clamp(origStart + dSec, 0, origEnd - MIN_OVERLAY_DURATION);
+        if (origEnd - ns > maxUsed) ns = origEnd - maxUsed;
+        audioModalState.sourceStart = ns;
+      } else {
+        let ne = clamp(origEnd + dSec, origStart + MIN_OVERLAY_DURATION, audioModalState.m.duration);
+        if (ne - audioModalState.sourceStart > maxUsed) ne = audioModalState.sourceStart + maxUsed;
+        audioModalState.sourceEnd = ne;
+      }
+      updateAudioTrimVisual();
+    };
+    const onUp = () => {
+      document.removeEventListener('pointermove', onMove);
+      document.removeEventListener('pointerup', onUp);
+      document.removeEventListener('pointercancel', onUp);
+    };
+    document.addEventListener('pointermove', onMove);
+    document.addEventListener('pointerup', onUp);
+    document.addEventListener('pointercancel', onUp);
+  });
+});
+/* Arrastar o miolo = move o trecho inteiro */
+$('#audio-trim-region').addEventListener('pointerdown', (e) => {
+  if (e.target.classList.contains('audio-trim-handle')) return;
+  e.preventDefault(); e.stopPropagation();
+  const rect = $('#audio-ruler-track').getBoundingClientRect();
+  const pxPerSec = rect.width / audioModalState.m.duration;
+  const startX = e.clientX;
+  const origStart = audioModalState.sourceStart;
+  const dur = audioModalState.sourceEnd - audioModalState.sourceStart;
 
+  const onMove = (ev) => {
+    const dSec = (ev.clientX - startX) / pxPerSec;
+    let ns = origStart + dSec;
+    let ne = ns + dur;
+    if (ns < 0) { ns = 0; ne = dur; }
+    if (ne > audioModalState.m.duration) { ne = audioModalState.m.duration; ns = ne - dur; }
+    audioModalState.sourceStart = ns;
+    audioModalState.sourceEnd = ne;
+    updateAudioTrimVisual();
+  };
+  const onUp = () => {
+    document.removeEventListener('pointermove', onMove);
+    document.removeEventListener('pointerup', onUp);
+    document.removeEventListener('pointercancel', onUp);
+  };
+  document.addEventListener('pointermove', onMove);
+  document.addEventListener('pointerup', onUp);
+  document.addEventListener('pointercancel', onUp);
+});
+/* Volume ao vivo */
+$('#audio-volume').oninput = (e) => {
+  const pct = parseInt(e.target.value, 10) || 0;
+  const vol = pct / 100;
+  if (audioModalState.m) {
+    audioModalState.m.volume = vol;
+    audioPreviewEl.volume = Math.min(1, vol);
+    $('#audio-volume-value').textContent = pct + '%';
+  }
+};
+/* Salvar */
+$('#audio-save').onclick = () => {
+  const m = audioModalState.m;
+  if (m) {
+    const used = audioModalState.sourceEnd - audioModalState.sourceStart;
+    m.sourceStart = audioModalState.sourceStart;
+    m.tEnd = m.tStart + used;
+    renderMusicPills();
+    syncMusic();
+    snapshot();
+  }
+  closeAudioModal();
+};
+/* Cancelar */
+$('#audio-cancel').onclick = () => {
+  const m = audioModalState.m;
+  const orig = audioModalState.original;
+  if (m && orig) {
+    m.sourceStart = orig.sourceStart;
+    m.tEnd = orig.tEnd;
+    m.volume = orig.volume;
+    renderMusicPills();
+    syncMusic();
+  }
+  closeAudioModal();
+};
+/* Apagar */
+$('#audio-delete').onclick = () => {
+  const m = audioModalState.m;
+  if (!m) { closeAudioModal(); return; }
+  const id = m.id;
+  closeAudioModal();
+  state.music = state.music.filter(x => x.id !== id);
+  renderMusicPills();
+  renderMusicElements();
+  syncMusic();
+  snapshot();
+};
 /* ---------- Atalhos ---------- */
 document.addEventListener('keydown', (e) => {
   if (!state.clips.length) return;
@@ -1000,12 +1418,11 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (textModal.classList.contains('open')) { $('#modal-cancel').click(); return; }
     if (cropModal.classList.contains('open')) { $('#crop-cancel').click(); return; }
+    if (audioModal.classList.contains('open')) { $('#audio-cancel').click(); return; }
     state.selectedOverlayId = null;
-    updateOverlaySelectionVisual();
-    updateAllButtons();
+    updateOverlaySelectionVisual(); updateAllButtons();
     return;
   }
-
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
     e.preventDefault(); if (e.shiftKey) doRedo(); else doUndo(); return;
   }
@@ -1029,7 +1446,6 @@ document.addEventListener('keydown', (e) => {
     case '-': case '_': e.preventDefault(); zoomOut(); break;
   }
 });
-
 /* ---------- Export ---------- */
 $('#btn-render').onclick = async () => {
   if (!state.source || !state.clips.length) return;
@@ -1041,19 +1457,19 @@ $('#btn-render').onclick = async () => {
 
   const clips = state.clips.map(c => ({ sourceStart: c.sourceStart, sourceEnd: c.sourceEnd }));
   const overlays = state.overlays.map(o => ({ ...o }));
+  const music = state.music.map(m => ({ ...m }));
 
   const res = await fetch('api/render.php', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       source_id: state.source.id, source_ext: state.source.ext,
-      clips, overlays, muted: state.muted,
+      clips, overlays, music, muted: state.muted,
     }),
   });
   const data = await res.json();
   if (data.error) { $('#status').textContent = 'Erro: ' + data.error; $('#btn-render').disabled = false; return; }
   pollRender(data.job_id);
 };
-
 async function pollRender(id) {
   const res = await fetch('api/status.php?id=' + id);
   const j = await res.json();
@@ -1070,17 +1486,8 @@ async function pollRender(id) {
     setTimeout(() => pollRender(id), 1000);
   }
 }
-
-window.addEventListener('resize', () => {
-  if (!state.clips.length) return;
-  relayout(); renderRuler(); renderOverlayPills(); positionOverlays(); updatePlayhead();
-});
-
 /* ---------- Crop modal ---------- */
-const cropState = {
-  cropX: 0, cropY: 0, cropW: 1, cropH: 1,
-  onConfirm: null, onDelete: null, onCancel: null,
-};
+const cropState = { cropX: 0, cropY: 0, cropW: 1, cropH: 1, onConfirm: null, onDelete: null, onCancel: null };
 
 function openCropModal(opts) {
   cropState.cropX = opts.cropX ?? 0;
@@ -1088,37 +1495,29 @@ function openCropModal(opts) {
   cropState.cropW = opts.cropW ?? 1;
   cropState.cropH = opts.cropH ?? 1;
   cropState.onConfirm = opts.onConfirm;
-  cropState.onDelete  = opts.onDelete  || null;
-  cropState.onCancel  = opts.onCancel  || null;
-
+  cropState.onDelete  = opts.onDelete || null;
+  cropState.onCancel  = opts.onCancel || null;
   $('#crop-confirm').textContent = opts.confirmLabel || 'Adicionar';
   $('#crop-delete').style.display = opts.showDelete ? 'block' : 'none';
-
   cropImg.onload = () => {
     cropModal.classList.add('open');
     requestAnimationFrame(updateCropSelection);
   };
   cropImg.src = opts.srcUrl;
 }
-
 function closeCropModal() {
   cropModal.classList.remove('open');
   cropImg.onload = null;
   cropImg.removeAttribute('src');
-  cropState.onConfirm = null;
-  cropState.onDelete  = null;
-  cropState.onCancel  = null;
+  cropState.onConfirm = null; cropState.onDelete = null; cropState.onCancel = null;
 }
-
 function updateCropSelection() {
-  const w = cropImg.clientWidth;
-  const h = cropImg.clientHeight;
+  const w = cropImg.clientWidth, h = cropImg.clientHeight;
   cropSel.style.left   = (cropState.cropX * w) + 'px';
   cropSel.style.top    = (cropState.cropY * h) + 'px';
   cropSel.style.width  = (cropState.cropW * w) + 'px';
   cropSel.style.height = (cropState.cropH * h) + 'px';
 }
-
 document.querySelectorAll('.crop-handle').forEach(h => {
   h.addEventListener('pointerdown', (e) => {
     e.preventDefault(); e.stopPropagation();
@@ -1128,31 +1527,25 @@ document.querySelectorAll('.crop-handle').forEach(h => {
     const oW = cropState.cropW, oH = cropState.cropH;
     const imgW = cropImg.clientWidth, imgH = cropImg.clientHeight;
     const MIN = 0.05;
-
     const onMove = (ev) => {
       const dx = (ev.clientX - startX) / imgW;
       const dy = (ev.clientY - startY) / imgH;
-
       if (corner === 'se') {
         cropState.cropW = Math.max(MIN, Math.min(1 - cropState.cropX, oW + dx));
         cropState.cropH = Math.max(MIN, Math.min(1 - cropState.cropY, oH + dy));
       } else if (corner === 'sw') {
         const newX = Math.max(0, Math.min(oX + oW - MIN, oX + dx));
-        cropState.cropW = oX + oW - newX;
-        cropState.cropX = newX;
+        cropState.cropW = oX + oW - newX; cropState.cropX = newX;
         cropState.cropH = Math.max(MIN, Math.min(1 - cropState.cropY, oH + dy));
       } else if (corner === 'ne') {
         cropState.cropW = Math.max(MIN, Math.min(1 - cropState.cropX, oW + dx));
         const newY = Math.max(0, Math.min(oY + oH - MIN, oY + dy));
-        cropState.cropH = oY + oH - newY;
-        cropState.cropY = newY;
+        cropState.cropH = oY + oH - newY; cropState.cropY = newY;
       } else if (corner === 'nw') {
         const newX = Math.max(0, Math.min(oX + oW - MIN, oX + dx));
-        cropState.cropW = oX + oW - newX;
-        cropState.cropX = newX;
+        cropState.cropW = oX + oW - newX; cropState.cropX = newX;
         const newY = Math.max(0, Math.min(oY + oH - MIN, oY + dy));
-        cropState.cropH = oY + oH - newY;
-        cropState.cropY = newY;
+        cropState.cropH = oY + oH - newY; cropState.cropY = newY;
       }
       updateCropSelection();
     };
@@ -1166,7 +1559,6 @@ document.querySelectorAll('.crop-handle').forEach(h => {
     document.addEventListener('pointercancel', onUp);
   });
 });
-
 cropSel.addEventListener('pointerdown', (e) => {
   if (e.target !== cropSel) return;
   e.preventDefault();
@@ -1189,12 +1581,7 @@ cropSel.addEventListener('pointerdown', (e) => {
   document.addEventListener('pointerup', onUp);
   document.addEventListener('pointercancel', onUp);
 });
-
-$('#crop-cancel').onclick = () => {
-  const cb = cropState.onCancel;
-  closeCropModal();
-  if (cb) cb();
-};
+$('#crop-cancel').onclick = () => { const cb = cropState.onCancel; closeCropModal(); if (cb) cb(); };
 $('#crop-reset').onclick = () => {
   cropState.cropX = 0; cropState.cropY = 0; cropState.cropW = 1; cropState.cropH = 1;
   updateCropSelection();
@@ -1205,10 +1592,6 @@ $('#crop-confirm').onclick = () => {
   closeCropModal();
   if (cb) cb(vals.x, vals.y, vals.w, vals.h);
 };
-$('#crop-delete').onclick = () => {
-  const cb = cropState.onDelete;
-  closeCropModal();
-  if (cb) cb();
-};
+$('#crop-delete').onclick = () => { const cb = cropState.onDelete; closeCropModal(); if (cb) cb(); };
 
 })();

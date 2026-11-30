@@ -30,7 +30,8 @@ function rgbaToFFmpeg(string $rgba): ?string {
 }
 
 try {
-    $source = UPLOADS_DIR . '/' . $job['source_id'] . '.' . $job['source_ext'];
+    //$source = UPLOADS_DIR . '/' . $job['source_id'] . '.' . $job['source_ext'];
+    $source = PROJECTS_DIR . '/' . $job['source_id'] . '/original.' . $job['source_ext'];
     $info   = FFmpeg::probe($source);
     $hasA   = FFmpeg::hasAudio($info) && empty($job['muted']);
     $dur    = FFmpeg::duration($info);

@@ -5,6 +5,12 @@ echo $! > php.pid
 ;;
 stop)
 pkill -f 'php.*8080' & echo "stop"
+pkill -TERM svlogd
+pkill -TERM runsv
+pkill -TERM runsvdir
+pkill -KILL svlogd
+pkill -KILL runsv
+pkill -KILL runsvdir
 ;;
  *) echo "Uso: $0 startp|stop" ;;
 esac
