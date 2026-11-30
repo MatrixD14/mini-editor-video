@@ -1,0 +1,28 @@
+# Projetos do usuário
+/projects/
+
+# Arquivos enviados
+/uploads/
+
+# Vídeos exportados
+/exports/
+
+# Arquivos temporários
+/temp/
+
+# Processamento de tarefas
+/temp/jobs/
+
+# Arquivos temporários do sistema
+*.tmp
+*.temp
+*.log
+
+# Arquivos de backup
+*.bak
+*.old
+
+# Arquivos de sistema
+.DS_Store
+Thumbs.db
+php.pid
