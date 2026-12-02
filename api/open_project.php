@@ -3,15 +3,26 @@ require_once __DIR__ . '/../core/FFmpeg.php';
 
 header('Content-Type: application/json');
 
-$id = $_GET['id'] ?? '';
+$projectId = $_GET['project_id'] ?? '';
+$mediaId   = $_GET['media_id'] ?? '';
 
-if (!preg_match('/^[a-f0-9]{16}$/', $id)) {
+if (
+    !preg_match('/^[a-f0-9]{16}$/', $projectId) ||
+    !preg_match('/^[a-f0-9]{8}$/', $mediaId)
+) {
     http_response_code(400);
-    exit(json_encode(['error' => 'Projeto inválido']));
+    exit(json_encode(['error' => 'Projeto ou mídia inválidos']));
 }
 
-$dir = PROJECTS_DIR . '/' . $id;
-$originals = glob($dir . '/original.*') ?: [];
+$projectDir = PROJECTS_DIR . '/' . $projectId;
+$mediaDir   = $projectDir . '/media/' . $mediaId;
+
+if (!is_dir($mediaDir)) {
+    http_response_code(404);
+    exit(json_encode(['error' => 'Mídia não encontrada']));
+}
+
+$originals = glob($mediaDir . '/original.*') ?: [];
 
 if (!$originals) {
     http_response_code(404);
@@ -19,7 +30,12 @@ if (!$originals) {
 }
 
 $dest = $originals[0];
-$ext = pathinfo($dest, PATHINFO_EXTENSION);
+$ext = strtolower(pathinfo($dest, PATHINFO_EXTENSION));
+
+if (!in_array($ext, ['mp4', 'mov', 'mkv', 'webm', 'avi', 'm4v'], true)) {
+    http_response_code(400);
+    exit(json_encode(['error' => 'Formato de vídeo inválido']));
+}
 
 try {
     $info = FFmpeg::probe($dest);
@@ -46,74 +62,112 @@ try {
         }
     }
 
-    $proxyDir  = TEMP_DIR . '/proxies';
-    $proxyFile = $proxyDir . '/' . $id . '_proxy.mp4';
+    // Proxy permanente dentro da pasta da mídia
+    $proxyFile = $mediaDir . '/proxy.mp4';
 
     $proxyExists =
         is_file($proxyFile) &&
         filesize($proxyFile) > 0 &&
         filemtime($proxyFile) >= filemtime($dest);
 
-    // Procura um job de proxy já em andamento para este projeto
+    // Procurar tarefa de proxy em andamento para esta mídia
     $pendingJobId = null;
+
     if (!$proxyExists) {
         foreach (glob(JOBS_DIR . '/*.json') ?: [] as $jf) {
             $j = json_decode(@file_get_contents($jf), true);
+
             if (!$j) continue;
             if (($j['type'] ?? '') !== 'proxy') continue;
-            if (($j['source_id'] ?? '') !== $id) continue;
-            if (!in_array($j['status'] ?? '', ['queued', 'processing'], true)) continue;
-            // Ignora jobs zumbis (mais de 2h) para não travar o editor para sempre
-            if (isset($j['created_at']) && (time() - (int)$j['created_at']) > 7200) continue;
-            $pendingJobId = $j['id'];
+            if (($j['project_id'] ?? '') !== $projectId) continue;
+            if (($j['media_id'] ?? '') !== $mediaId) continue;
+
+            if (!in_array(
+                $j['status'] ?? '',
+                ['queued', 'processing'],
+                true
+            )) {
+                continue;
+            }
+
+            // Ignorar tarefas antigas com mais de duas horas
+            if (
+                isset($j['created_at']) &&
+                (time() - (int)$j['created_at']) > 7200
+            ) {
+                continue;
+            }
+
+            $pendingJobId = $j['id'] ?? basename($jf, '.json');
             break;
         }
     }
 
+    // Proxy já está pronto
     if ($proxyExists) {
         $proxyJobId = bin2hex(random_bytes(8));
+
         $job = [
             'id' => $proxyJobId,
             'type' => 'proxy',
             'status' => 'done',
             'progress' => 100,
-            'source_id' => $id,
-            'proxy_url' => "api/proxy.php?id=$id",
-            'created_at' => time(),
+            'project_id' => $projectId,
+            'media_id' => $mediaId,
+            'source_ext' => $ext,
+            'proxy_url' => 'api/proxy.php?project_id=' .
+                $projectId . '&media_id=' . $mediaId,
+            'created_at' => time()
         ];
-        file_put_contents(JOBS_DIR . "/$proxyJobId.json", json_encode($job));
+
+        file_put_contents(
+            JOBS_DIR . "/$proxyJobId.json",
+            json_encode($job)
+        );
+
     } elseif ($pendingJobId) {
-        // Já existe um worker rodando — só espera ele
+        // Já existe um worker processando esta mídia
         $proxyJobId = $pendingJobId;
+
     } else {
+        // Criar nova tarefa de proxy
         $proxyJobId = bin2hex(random_bytes(8));
+
         $job = [
             'id' => $proxyJobId,
             'type' => 'proxy',
             'status' => 'queued',
             'progress' => 0,
-            'source_id' => $id,
+            'project_id' => $projectId,
+            'media_id' => $mediaId,
             'source_ext' => $ext,
-            'created_at' => time(),
+            'created_at' => time()
         ];
-        file_put_contents(JOBS_DIR . "/$proxyJobId.json", json_encode($job));
+
+        file_put_contents(
+            JOBS_DIR . "/$proxyJobId.json",
+            json_encode($job)
+        );
 
         $cmd = escapeshellarg(PHP_BIN) . ' '
              . escapeshellarg(BASE_DIR . '/core/proxy_worker.php') . ' '
              . escapeshellarg($proxyJobId);
+
         exec($cmd . ' > /dev/null 2>&1 &');
     }
+
     echo json_encode([
-        'id' => $id,
-        'project_id' => $id,
-        'name' => trim(@file_get_contents($dir . '/name.txt')),
+        'id' => $projectId,
+        'project_id' => $projectId,
+        'media_id' => $mediaId,
+        'name' => trim(@file_get_contents($projectDir . '/name.txt')),
         'ext' => $ext,
         'duration' => FFmpeg::duration($info),
         'width' => $video['width'] ?? 0,
         'height' => $video['height'] ?? 0,
         'has_audio' => FFmpeg::hasAudio($info),
         'fps' => round($fps, 3),
-        'proxy_job' => $proxyJobId,
+        'proxy_job' => $proxyJobId
     ]);
 
 } catch (Throwable $e) {

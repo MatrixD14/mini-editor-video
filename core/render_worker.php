@@ -28,15 +28,87 @@ function rgbaToFFmpeg(string $rgba): ?string {
     $a = isset($m[4]) && $m[4] !== '' ? (float)$m[4] : 1.0;
     return sprintf('0x%02x%02x%02x@%.2f', $r, $g, $b, $a);
 }
-
 try {
-    //$source = UPLOADS_DIR . '/' . $job['source_id'] . '.' . $job['source_ext'];
-    $source = PROJECTS_DIR . '/' . $job['source_id'] . '/original.' . $job['source_ext'];
+    $projectId = $job['project_id'] ?? '';
+    $mediaId   = $job['media_id'] ?? '';
+    $sourceExt = $job['source_ext'] ?? '';
+
+    if (
+        !preg_match('/^[a-f0-9]{16}$/', $projectId) ||
+        !preg_match('/^[a-f0-9]{8}$/', $mediaId) ||
+        !in_array($sourceExt, ['mp4', 'mov', 'mkv', 'webm', 'avi', 'm4v'], true)
+    ) {
+        throw new RuntimeException('Identificação da mídia inválida');
+    }
+
+    $source = PROJECTS_DIR . '/' . $projectId
+            . '/media/' . $mediaId
+            . '/original.' . $sourceExt;
+
+    if (!is_file($source)) {
+        throw new RuntimeException('Arquivo original não encontrado');
+    }
+
     $info   = FFmpeg::probe($source);
     $hasA   = FFmpeg::hasAudio($info) && empty($job['muted']);
     $dur    = FFmpeg::duration($info);
 
     $vw = 1920; $vh = 1080;
+    // ---------- enquadramento do projeto ----------
+    $formatFile = PROJECTS_DIR . '/' . $projectId . '/format.json';
+    $frameData = [];
+
+    if (is_file($formatFile)) {
+       $frameData = json_decode(file_get_contents($formatFile), true) ?: [];
+    }
+
+    $format = $frameData['format'] ?? '16:9';
+    $orientation = $frameData['orientation'] ?? 'landscape';
+
+    if (!in_array($format, ['16:9', '1:1', '4:3'], true)) {
+       $format = '16:9';
+    }
+
+    if (!in_array($orientation, ['landscape', 'portrait'], true)) {
+       $orientation = 'landscape';
+    }
+
+    $zoom = (float)($frameData['zoom'][$mediaId] ?? 1.0);
+    $zoom = max(0.05, min(3.0, $zoom));
+
+    [$ratioW, $ratioH] = array_map('intval', explode(':', $format));
+
+    if ($orientation === 'portrait' && $ratioW !== $ratioH) {
+        [$ratioW, $ratioH] = [$ratioH, $ratioW];
+     }
+
+     // Mantém o maior lado da resolução original.
+    $longSide = max($vw, $vh);
+
+    if ($ratioW >= $ratioH) {
+      $frameW = $longSide;
+      $frameH = (int)round($longSide * $ratioH / $ratioW);
+    } else {
+      $frameH = $longSide;
+      $frameW = (int)round($longSide * $ratioW / $ratioH);
+    }
+
+    // Garante dimensões pares para o H.264.
+    $frameW = max(2, $frameW - ($frameW % 2));
+    $frameH = max(2, $frameH - ($frameH % 2));
+
+    // As sobreposições passam a usar as dimensões do enquadramento.
+    $vw = $frameW;
+    $vh = $frameH;
+
+    // Filtro de enquadramento e zoom centralizado.
+$frameFilter =
+    "scale={$frameW}:{$frameH}:force_original_aspect_ratio=decrease:force_divisible_by=2," .
+    "pad={$frameW}:{$frameH}:(ow-iw)/2:(oh-ih)/2:color=black," .
+    "setsar=1," .
+    "scale=trunc(iw*{$zoom}/2)*2:trunc(ih*{$zoom}/2)*2," .
+    "pad=w='max(iw,{$frameW})':h='max(ih,{$frameH})':x='(ow-iw)/2':y='(oh-ih)/2':color=black," .
+    "crop={$frameW}:{$frameH}";
     foreach ($info['streams'] ?? [] as $s) {
         if (($s['codec_type'] ?? '') === 'video') {
             $vw = (int)($s['width']  ?? 1920);
@@ -98,7 +170,8 @@ try {
 
         if (!empty($active)) {
             $filters = [];
-            $lastV = '0:v';
+            $filters[] = "[0:v]{$frameFilter}[base]";
+            $lastV = 'base';
             foreach ($active as $k => $a) {
                 $ov = $a['ov'];
                 $enable = sprintf("between(t,%.3f,%.3f)", $a['ls'], $a['le']);
@@ -190,6 +263,8 @@ try {
                 $args[] = '-shortest';
                 $args[] = $out;
             } else {
+                $args[] = '-vf';
+                $args[] = $frameFilter;
                 $args[] = '-t'; $args[] = (string)$clipDur;
                 $args[] = '-c:v'; $args[] = 'libx264';
                 $args[] = '-preset'; $args[] = 'veryfast';
@@ -201,6 +276,8 @@ try {
                 $args[] = $out;
             }
         } else {
+            $args[] = '-vf';
+            $args[] = $frameFilter;
             $args[] = '-t'; $args[] = (string)$clipDur;
             $args[] = '-c:v'; $args[] = 'libx264';
             $args[] = '-preset'; $args[] = 'veryfast';

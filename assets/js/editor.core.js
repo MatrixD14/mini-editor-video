@@ -42,7 +42,6 @@ window.Editor = window.Editor || {};
     source: null,
     clips: [],
     overlays: [],
-    music: [],
     currentClipIndex: 0,
     selectedOverlayId: null,
     playing: false,
@@ -52,8 +51,6 @@ window.Editor = window.Editor || {};
     zoomIndex: 1,
     suppressAutoScroll: false,
   };
-
-  E.audioEls = new Map();
 
   // ---------- utilitários ----------
   E.clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -132,9 +129,8 @@ window.Editor = window.Editor || {};
     if (st.clips[0]) E.video.currentTime = st.clips[0].sourceStart;
     E.relayout(); E.renderRuler();
     E.renderOverlayPills(); E.renderOverlayElements();
-    E.renderMusicPills();   E.renderMusicElements();
     E.positionOverlays();   E.updatePlayhead();
-    E.updateAllButtons();   E.syncMusic();
+    E.updateAllButtons(); 
   };
 
   E.doUndo = function () {

@@ -21,28 +21,67 @@ function removeDirectory(string $dir): void {
     @rmdir($dir);
 }
 
+// ---------- LISTAR PROJETOS ----------
 if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     $projects = [];
 
     foreach (glob(PROJECTS_DIR . '/*', GLOB_ONLYDIR) ?: [] as $dir) {
-        $id = basename($dir);
+        $projectId = basename($dir);
 
-        if (!preg_match('/^[a-f0-9]{16}$/', $id)) continue;
+        if (!preg_match('/^[a-f0-9]{16}$/', $projectId)) {
+            continue;
+        }
 
         $nameFile = $dir . '/name.txt';
-        $thumb = $dir . '/thumbnail.jpg';
+        $mediaRoot = $dir . '/media';
 
-        $originals = glob($dir . '/original.*') ?: [];
+        if (!is_dir($mediaRoot)) {
+            continue;
+        }
 
-        if (!$originals) continue;
+        // Localizar mídias do projeto
+        $mediaDirs = glob($mediaRoot . '/*', GLOB_ONLYDIR) ?: [];
+
+        sort($mediaDirs, SORT_STRING);
+
+        $firstMedia = null;
+
+        foreach ($mediaDirs as $mediaDir) {
+            $mediaId = basename($mediaDir);
+
+            if (!preg_match('/^[a-f0-9]{8}$/', $mediaId)) {
+                continue;
+            }
+
+            $originals = glob($mediaDir . '/original.*') ?: [];
+
+            if (!$originals) {
+                continue;
+            }
+
+            $firstMedia = [
+                'media_id' => $mediaId,
+                'ext' => pathinfo($originals[0], PATHINFO_EXTENSION)
+            ];
+
+            break;
+        }
+
+        // Ignorar projetos sem mídia válida
+        if (!$firstMedia) {
+            continue;
+        }
 
         $projects[] = [
-            'id' => $id,
+            'id' => $projectId,
+            'project_id' => $projectId,
+            'media_id' => $firstMedia['media_id'],
             'name' => is_file($nameFile)
                 ? trim(file_get_contents($nameFile))
                 : 'Projeto sem nome',
-            'ext' => pathinfo($originals[0], PATHINFO_EXTENSION),
-            'thumbnail' => 'api/thumbnail.php?id=' . $id,
+            'ext' => $firstMedia['ext'],
+            'thumbnail' => 'api/thumbnail.php?project_id=' .
+                $projectId . '&media_id=' . $firstMedia['media_id']
         ];
     }
 
@@ -50,6 +89,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     exit;
 }
 
+// ---------- EXCLUIR PROJETO ----------
 if ($_SERVER['REQUEST_METHOD'] === 'DELETE') {
     $id = $_GET['id'] ?? '';
 
@@ -66,7 +106,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'DELETE') {
         echo json_encode(['error' => 'Projeto não encontrado']);
         exit;
     }
-    //@unlink(TEMP_DIR . '/proxies/' . $id . '_proxy.mp4');
+
+    // Exclui o projeto inteiro, incluindo todas as mídias.
     removeDirectory($dir);
 
     echo json_encode(['success' => true]);

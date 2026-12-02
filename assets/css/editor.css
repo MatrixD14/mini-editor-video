@@ -288,7 +288,7 @@ video#preview {
 #timeline-content {
   position: relative;
   min-width: 100%;
-  height: 152px;
+  height: 128px;
 }
 
 /* Régua */
@@ -342,14 +342,12 @@ video#preview {
   width: 2px;
   height: 64px;
   background: #ff8800;
-  box-shadow: 0 0 4px #ff8800aa;
   pointer-events: none;
 }
 
 /* Faixas */
 #overlay-track-text,
-#overlay-track-image,
-#overlay-track-music {
+#overlay-track-image{
   position: absolute;
   left: 0;
   width: 100%;
@@ -366,11 +364,6 @@ video#preview {
   top: 94px;
   background: #1d1828;
   border-bottom: 1px solid #2a2538;
-}
-
-#overlay-track-music {
-  top: 124px;
-  background: #182820;
 }
 
 .track-label {
@@ -407,8 +400,7 @@ video#preview {
   touch-action: none;
 }
 .overlay-pill.text,
-.overlay-pill.image,
-.overlay-pill.music {
+.overlay-pill.image{
   background: #2a6df4;
   border: 1px solid #4a8df4;
 }
@@ -434,11 +426,6 @@ video#preview {
 
 .overlay-pill .ov-handle.right {
   right: 0;
-}
-
-.overlay-pill.music .music-duration {
-  font-variant-numeric: tabular-nums;
-  font-family: ui-monospace, monospace;
 }
 
 /* Agulha */
@@ -559,8 +546,7 @@ video#preview {
 }
 /*MODAIS*/
 #text-modal,
-#crop-modal,
-#audio-modal {
+#crop-modal{
   display: none;
   position: fixed;
   inset: 0;
@@ -572,14 +558,10 @@ video#preview {
 }
 
 #text-modal.open,
-#crop-modal.open,
-#audio-modal.open {
-  display: flex;
-}
+#crop-modal.open{display: flex;}
 
 #text-modal-inner,
-#crop-modal-inner,
-#audio-modal-inner {
+#crop-modal-inner{
   width: 100%;
   max-width: 420px;
   max-height: 90vh;
@@ -594,14 +576,12 @@ video#preview {
 }
 
 #text-modal-inner h3,
-#crop-modal-inner h3,
-#audio-modal-inner h3 {
+#crop-modal-inner h3{
   margin: 0 0 .8rem;
   font-size: 1rem;
 }
 
-#text-modal-inner label,
-#audio-modal-inner label {
+#text-modal-inner label{
   display: block;
   margin: .6rem 0 .2rem;
   color: #aaa;
@@ -611,7 +591,6 @@ video#preview {
 /* Campos */
 #text-modal-inner input[type="text"],
 #text-modal-inner input[type="number"],
-#audio-modal-inner input[type="number"],
 #text-modal-inner select {
   width: 100%;
   padding: .5rem;
@@ -631,9 +610,8 @@ video#preview {
   border-radius: 5px;
 }
 
-/* Controles de volume e rotação */
-#text-modal-inner input[type="range"],
-#audio-modal-inner input[type="range"] {
+/* Controles de rotação */
+#text-modal-inner input[type="range"]{
   -webkit-appearance: none;
   appearance: none;
   height: 4px;
@@ -643,8 +621,7 @@ video#preview {
   outline: none;
 }
 
-#text-modal-inner input[type="range"]::-webkit-slider-thumb,
-#audio-modal-inner input[type="range"]::-webkit-slider-thumb {
+#text-modal-inner input[type="range"]::-webkit-slider-thumb{
   -webkit-appearance: none;
   appearance: none;
   width: 18px;
@@ -655,8 +632,7 @@ video#preview {
   cursor: pointer;
 }
 
-#text-modal-inner input[type="range"]::-moz-range-thumb,
-#audio-modal-inner input[type="range"]::-moz-range-thumb {
+#text-modal-inner input[type="range"]::-moz-range-thumb{
   width: 18px;
   height: 18px;
   background: #2a6df4;
@@ -666,24 +642,21 @@ video#preview {
 }
 
 /* Linhas e ações */
-#text-modal-inner .row,
-#audio-modal-inner .row {
+#text-modal-inner .row{
   display: flex;
   align-items: center;
   gap: .6rem;
 }
 
 #text-modal-inner .actions,
-#crop-modal-inner .actions,
-#audio-modal-inner .actions {
+#crop-modal-inner .actions{
   display: flex;
   gap: .5rem;
   margin-top: 1rem;
 }
 
 #text-modal-inner .actions button,
-#crop-modal-inner .actions button,
-#audio-modal-inner .actions button {
+#crop-modal-inner .actions button{
   flex: 1;
   padding: .6rem;
   border: 0;
@@ -694,22 +667,19 @@ video#preview {
 
 /* Botões dos modais */
 #modal-delete,
-#crop-delete,
-#audio-delete {
+#crop-delete{
   background: #b02030;
   color: #fff;
 }
 
 #modal-save,
-#crop-confirm,
-#audio-save {
+#crop-confirm{
   background: #2a6df4;
   color: #fff;
 }
 
 #modal-cancel,
 #crop-cancel,
-#audio-cancel,
 #crop-reset {
   background: #2a2a33;
   color: #eee;

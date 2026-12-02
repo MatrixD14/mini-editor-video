@@ -82,7 +82,6 @@
     E.ruler.style.width = w + 'px';
     E.trackText.style.width = w + 'px';
     E.trackImage.style.width = w + 'px';
-    E.trackMusic.style.width = w + 'px';
     E.updateNavViewport();
   };
 
@@ -100,32 +99,46 @@
   }
 
   E.renderRuler = function () {
-    E.ruler.innerHTML = '';
-    if (!state.clips.length) return;
-    const frag = document.createDocumentFragment();
-    const total = E.totalDuration();
-    const step = getRulerStep(state.PPS);
+  E.ruler.innerHTML = '';
 
-    const firstTick = Math.ceil(0 / step);
-    for (let i = firstTick; i * step <= total + 0.0001; i++) {
-      const t = i * step;
-      const tick = document.createElement('div');
-      tick.className = 'ruler-tick major';
-      tick.style.left = (PAD_LEFT + t * state.PPS) + 'px';
-      frag.appendChild(tick);
-    }
+  if (!state.clips.length) return;
 
-    let cum = 0;
-    for (let i = 0; i < state.clips.length - 1; i++) {
-      cum += state.clips[i].sourceEnd - state.clips[i].sourceStart;
-      const m = document.createElement('div');
-      m.className = 'cut-marker';
-      m.style.left = (PAD_LEFT + cum * state.PPS) + 'px';
-      frag.appendChild(m);
-    }
-    E.ruler.appendChild(frag);
+  const frag = document.createDocumentFragment();
+  const total = E.totalDuration();
+  const step = getRulerStep(state.PPS);
+
+  // Marcações de tempo da régua
+  for (let i = 0; i * step <= total + 0.0001; i++) {
+    const t = i * step;
+    const tick = document.createElement('div');
+    tick.className = 'ruler-tick major';
+    tick.style.left = (PAD_LEFT + t * state.PPS) + 'px';
+    frag.appendChild(tick);
+  }
+
+  // Marcador de início
+  function addMarker(time) {
+    const marker = document.createElement('div');
+    marker.className = 'cut-marker';
+    marker.style.left = (PAD_LEFT + time * state.PPS) + 'px';
+    frag.appendChild(marker);
+  }
+   addMarker(0);
+
+  // Marcadores entre os clipes
+  let cumulative = 0;
+
+  for (let i = 0; i < state.clips.length - 1; i++) {
+    cumulative += state.clips[i].sourceEnd - state.clips[i].sourceStart;
+    addMarker(cumulative);
+  }
+
+  // Marcador de final
+  addMarker(total);
+
+  E.ruler.appendChild(frag);
   };
-
+  
   // ---------- playhead / seek ----------
   E.getVirtualTime = () => state.vt;
 
@@ -179,11 +192,10 @@
         E.updateTimeDisplay(vt);
         E.updateOverlayVisibility();
         E.updateAllButtons();
-        if (Math.abs(E.video.currentTime - target) < 0.03) { E.syncMusic(); return; }
+        if (Math.abs(E.video.currentTime - target) < 0.03) return; 
         pendingSeekTarget = target; seekRetries = 0;
         if (!isSeekable(target)) E.showBuffering(true);
         try { E.video.currentTime = target; } catch (_) { E.showBuffering(false); pendingSeekTarget = null; }
-        E.syncMusic();
         return;
       }
       cum += d;
@@ -199,7 +211,6 @@
   E.onVideoSeeked = function () {
     pendingSeekTarget = null; seekRetries = 0;
     E.showBuffering(false);
-    E.syncMusic();
   };
   E.onVideoProgress = function () {
     if (pendingSeekTarget === null) return;
@@ -233,7 +244,6 @@
     E.timelineScroll.scrollLeft = Math.max(0, PAD_LEFT + vCenter * state.PPS - E.timelineScroll.clientWidth / 2);
     E.renderRuler();
     E.renderOverlayPills();
-    E.renderMusicPills();
     E.updatePlayhead();
     E.updateZoomLabel();
     E.positionOverlays();
