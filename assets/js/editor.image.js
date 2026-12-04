@@ -21,7 +21,12 @@
         if (data.error) { alert(data.error); return; }
         const w = 0.3;
         const aspect = data.w > 0 ? data.h / data.w : 1;
-        const videoAspect = (state.source.width || 1920) / (state.source.height || 1080);
+        const format = state.source.format || '16:9';
+	const orientation = state.source.orientation || 'landscape';
+	let [fw, fh] = format.split(':').map(Number);
+	if (orientation === 'portrait' && fw !== fh) [fw, fh] = [fh, fw];
+
+	const videoAspect = fw / fh;
         const dispAspect = (cw / ch) / aspect;
         const hFinal = clamp(w / dispAspect * videoAspect, 0.03, 1);
         const ov = {

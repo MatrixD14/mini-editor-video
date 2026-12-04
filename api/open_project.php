@@ -49,7 +49,7 @@ try {
     }
 
     if (!$video) {
-        throw new RuntimeException('Vídeo inválido');
+        throw new RuntimeException('inválido');
     }
 
     $fps = 0;
@@ -155,6 +155,32 @@ try {
 
         exec($cmd . ' > /dev/null 2>&1 &');
     }
+    $formatConfig = [
+    'format' => '16:9',
+    'orientation' => 'landscape'
+];
+
+    $formatFile = $projectDir . '/format.json';
+    $zoom = 1.0;
+
+if (is_file($formatFile)) {
+    $saved = json_decode(file_get_contents($formatFile), true);
+
+    if (is_array($saved)) {
+        if (in_array($saved['format'] ?? '', ['16:9', '1:1', '4:3'], true)) {
+            $formatConfig['format'] = $saved['format'];
+        }
+
+        if (in_array($saved['orientation'] ?? '', ['landscape', 'portrait'], true)) {
+            $formatConfig['orientation'] = $saved['orientation'];
+        }
+
+        $zoom = (float)($saved['zoom'][$mediaId] ?? 1.0);
+        $zoom = max(0.05, min(3.0, $zoom));
+    }
+}
+    $format = $formatConfig['format'];
+    $orientation = $formatConfig['orientation'];
 
     echo json_encode([
         'id' => $projectId,
@@ -167,7 +193,10 @@ try {
         'height' => $video['height'] ?? 0,
         'has_audio' => FFmpeg::hasAudio($info),
         'fps' => round($fps, 3),
-        'proxy_job' => $proxyJobId
+        'proxy_job' => $proxyJobId,
+        'format' => $format,
+        'orientation' => $orientation,
+        'zoom' => $zoom,
     ]);
 
 } catch (Throwable $e) {

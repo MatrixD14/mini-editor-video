@@ -32,7 +32,7 @@ h1 {
   margin: .3rem 0;
   min-height: 1em;
 }
-/*PREVIEW*/
+/* PREVIEW */
 #preview-wrap {
   position: relative;
   display: none;
@@ -45,15 +45,25 @@ h1 {
 #video-container {
   position: relative;
   width: 100%;
+  height: min(70vh, 720px);
+  min-height: 220px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  overflow: hidden;
+  background: #000;
 }
 
 video#preview {
+  position: absolute;
   display: block;
-  width: 100%;
-  max-height: 46vh;
+  width: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
   background: #000;
-  border-radius: 8px;
   object-fit: contain;
+  transform-origin: center center;
 }
 
 #overlay-layer {

@@ -123,53 +123,108 @@
     E.renderOverlayPills(); E.renderOverlayElements(); E.updateOverlayVisibility();
     E.updateAllButtons(); E.snapshot();
   };
+E.getVideoContentRect = function () {
+    const r = E.videoContainer.getBoundingClientRect();
 
-  E.getVideoContentRect = function () {
-    const r = E.video.getBoundingClientRect();
-    const srcW = state.source && state.source.width  ? state.source.width  : r.width;
-    const srcH = state.source && state.source.height ? state.source.height : r.height;
-    const sa = srcW / srcH, ea = r.width / r.height;
-    let w, h, x, y;
-    if (sa > ea) { w = r.width; h = w / sa; x = r.left; y = r.top + (r.height - h) / 2; }
-    else         { h = r.height; w = h * sa; x = r.left + (r.width - w) / 2; y = r.top; }
-    return { left: x, top: y, width: w, height: h };
-  };
+    const format = state.source?.format || '16:9';
+    const orientation = state.source?.orientation || 'landscape';
 
-  E.positionOverlays = function () {
-    if (!state.overlays.length) return;
+    let [fw, fh] = format.split(':').map(Number);
+
+    if (!fw || !fh) {
+        fw = 16;
+        fh = 9;
+    }
+
+    if (orientation === 'portrait' && fw !== fh) {
+        [fw, fh] = [fh, fw];
+    }
+
+    const aspect = fw / fh;
+    const containerAspect = r.width / r.height;
+
+    let width;
+    let height;
+
+    if (containerAspect > aspect) {
+        height = r.height;
+        width = height * aspect;
+    } else {
+        width = r.width;
+        height = width / aspect;
+    }
+
+    return {
+        left: r.left + (r.width - width) / 2,
+        top: r.top + (r.height - height) / 2,
+        width,
+        height
+    };
+};
+//saida 
+ E.positionOverlays = function () {
     const v = E.getVideoContentRect();
     const c = E.videoContainer.getBoundingClientRect();
-    E.overlayLayer.style.left = (v.left - c.left) + 'px';
-    E.overlayLayer.style.top  = (v.top  - c.top ) + 'px';
-    E.overlayLayer.style.width  = v.width  + 'px';
+
+    const left = v.left - c.left;
+    const top = v.top - c.top;
+
+    // Posicionar o vídeo dentro do enquadramento
+    E.video.style.left = left + 'px';
+    E.video.style.top = top + 'px';
+    E.video.style.width = v.width + 'px';
+    E.video.style.height = v.height + 'px';
+
+    // Posicionar a camada de overlays no mesmo enquadramento
+    E.overlayLayer.style.left = left + 'px';
+    E.overlayLayer.style.top = top + 'px';
+    E.overlayLayer.style.width = v.width + 'px';
     E.overlayLayer.style.height = v.height + 'px';
+
+    if (!state.overlays.length) return;
+
     state.overlays.forEach(ov => {
-      const el = E.overlayLayer.querySelector(`[data-ov-id="${ov.id}"]`);
-      if (!el) return;
-      const active = state.vt >= ov.tStart && state.vt <= ov.tEnd;
-      el.style.display = active ? 'block' : 'none';
-      if (!active) return;
-      el.style.left = (ov.x * v.width)  + 'px';
-      el.style.top  = (ov.y * v.height) + 'px';
-      if (ov.type === 'text') {
-        el.style.fontSize = (ov.fontSize * v.height) + 'px';
-        el.style.color = ov.color;
-        el.style.background = ov.bg || 'transparent';
-        el.style.transform = 'rotate(' + (ov.rotation || 0) + 'deg)';
-      } else {
-        const dispW = ov.w * v.width;
-        const dispH = ov.h * v.height;
-        el.style.width  = dispW + 'px';
-        el.style.height = dispH + 'px';
-        el.style.backgroundImage = `url('uploads/${ov.srcId}.${ov.ext}')`;
-        el.style.backgroundSize = `${dispW / (ov.cropW || 1)}px ${dispH / (ov.cropH || 1)}px`;
-        el.style.backgroundPosition =
-          `${-(ov.cropX || 0) * (dispW / (ov.cropW || 1))}px ` +
-          `${-(ov.cropY || 0) * (dispH / (ov.cropH || 1))}px`;
-      }
+        const el = E.overlayLayer.querySelector(
+            `[data-ov-id="${ov.id}"]`
+        );
+
+        if (!el) return;
+
+        const active = state.vt >= ov.tStart && state.vt <= ov.tEnd;
+
+        el.style.display = active ? 'block' : 'none';
+
+        if (!active) return;
+
+        el.style.left = (ov.x * v.width) + 'px';
+        el.style.top = (ov.y * v.height) + 'px';
+
+        if (ov.type === 'text') {
+            el.style.fontSize = (ov.fontSize * v.height) + 'px';
+            el.style.color = ov.color;
+            el.style.background = ov.bg || 'transparent';
+            el.style.transform = 'rotate(' + (ov.rotation || 0) + 'deg)';
+        } else {
+            const dispW = ov.w * v.width;
+            const dispH = ov.h * v.height;
+
+            el.style.width = dispW + 'px';
+            el.style.height = dispH + 'px';
+
+            el.style.backgroundImage =
+                `url('uploads/${ov.srcId}.${ov.ext}')`;
+
+            el.style.backgroundSize =
+                `${dispW / (ov.cropW || 1)}px ${dispH / (ov.cropH || 1)}px`;
+
+            el.style.backgroundPosition =
+                `${-(ov.cropX || 0) * (dispW / (ov.cropW || 1))}px ` +
+                `${-(ov.cropY || 0) * (dispH / (ov.cropH || 1))}px`;
+        }
     });
+
     E.updateOverlaySelectionVisual();
-  };
+};
 
   E.updateOverlayVisibility = function () {
     if (!state.overlays.length) return;

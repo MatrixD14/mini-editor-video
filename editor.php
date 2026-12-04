@@ -9,9 +9,7 @@
 </head>
 <body>
 <main>
-  <h1>VideoEditor</h1>
   <div id="info"></div>
-
   <div id="preview-wrap">
     <div id="video-container">
       <video id="preview" playsinline preload="metadata"></video>
@@ -37,9 +35,7 @@
         <span id="zoom-label">1 px/s</span>
         <button id="btn-zoom-in" title="Zoom in (+)">+</button>
       </span>
-      <div id="export-area">
       <button id="btn-render" class="primary">⬇️</button>
-    </div>
       <div class="time-block">
         <div class="time-current" id="time-current">00:00:00:00</div>
         <div class="time-total"   id="time-total">00:00:00:00</div>
@@ -62,7 +58,6 @@
       <div id="progress-bar"><div></div></div>
       <div id="status"></div>
     </div>
-    <video id="result" controls playsinline></video>
   </div>
 </main>
 <div id="crop-modal">

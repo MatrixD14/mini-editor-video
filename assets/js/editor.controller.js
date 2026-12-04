@@ -2,7 +2,7 @@
 (function (E) {
   'use strict';
   const { $, state, clamp, MIN_CLIP_DURATION } = E;
-
+  let renderTab = null;
   // ---------- bootstrap do projeto ----------
   E.prepareSource = function (data) {
     state.source = data;
@@ -17,7 +17,6 @@
     E.history.stack = [];
     E.history.index = -1;
     $('#preview-wrap').classList.remove('active');
-    $('#result').style.display = 'none';
     $('#progress-bar').style.display = 'none';
     $('#status').textContent = '';
     $('#btn-mute').textContent = '🔊';
@@ -46,7 +45,22 @@
 
       $('#preview-wrap').classList.add('active');
 
+      // Aplicar enquadramento salvo no projeto
+      const format = state.source.format || '16:9';
+      const orientation = state.source.orientation || 'landscape';
+      const zoom = Number(state.source.zoom) || 1;
+
+      let [fw, fh] = format.split(':').map(Number);
+
+      if (orientation === 'portrait' && fw !== fh) {
+        [fw, fh] = [fh, fw];
+      }
+
+      E.videoContainer.style.setProperty('--frame-ratio', `${fw} / ${fh}`);
+      E.video.style.transform = `scale(${zoom})`;
+
       E.relayout();
+      E.positionOverlays();
       E.renderRuler();
       E.renderOverlayPills();
       E.renderOverlayElements();
@@ -371,6 +385,12 @@
 
     E.setPlaying(false);
 
+    renderTab = window.open('about:blank', '_blank');
+
+if (renderTab) {
+  renderTab.document.write('<h1>Aguardando...</h1>');
+}
+
     $('#btn-render').disabled = true;
     $('#progress-bar').style.display = 'block';
     $('#progress-bar > div').style.width = '0%';
@@ -425,15 +445,18 @@
       $('#progress-bar > div').style.width = pct + '%';
 
       if (j.status === 'done') {
-        $('#status').textContent = 'Pronto!';
+  $('#status').textContent = 'Pronto!';
 
-        const r = $('#result');
-        r.src = j.output + '?t=' + Date.now();
-        r.style.display = 'block';
+  const url = 'preview.php?job_id=' + encodeURIComponent(id);
+
+  if (renderTab && !renderTab.closed) {
+    renderTab.location.href = url;
+  } else {
+    $('#status').textContent = 'Exportado! Permita pop-ups para abrir o vídeo.';
+  }
 
         $('#btn-render').disabled = false;
-
-      } else if (j.status === 'error') {
+        }else if (j.status === 'error') {
         $('#status').textContent = 'Erro: ' + j.error;
         $('#btn-render').disabled = false;
 

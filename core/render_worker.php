@@ -109,13 +109,13 @@ $frameFilter =
     "scale=trunc(iw*{$zoom}/2)*2:trunc(ih*{$zoom}/2)*2," .
     "pad=w='max(iw,{$frameW})':h='max(ih,{$frameH})':x='(ow-iw)/2':y='(oh-ih)/2':color=black," .
     "crop={$frameW}:{$frameH}";
-    foreach ($info['streams'] ?? [] as $s) {
+    /*foreach ($info['streams'] ?? [] as $s) {
         if (($s['codec_type'] ?? '') === 'video') {
             $vw = (int)($s['width']  ?? 1920);
             $vh = (int)($s['height'] ?? 1080);
             break;
         }
-    }
+    }*/
 
     $clips = []; $clipVirtualStart = []; $cum = 0;
     foreach ($job['clips'] as $c) {
